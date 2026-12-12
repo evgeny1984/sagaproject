@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # Reviewed P2 harness manifest (P2-R02). Changing it is a gate change and needs a new harness review.
-  EQUIV_MANIFEST_SHA256: "006e1f228de661a54e3136645f86762dbf7628cad19bb2fa6d6eee3a1f40908b"
+  EQUIV_MANIFEST_SHA256: "11f393200d7883f61205435685040cff2e2a74f9e1fdfa10589125465a9bb739"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   PYTHONDONTWRITEBYTECODE: "1"
@@ -314,6 +314,7 @@ jobs:
           jq -n --arg c "$GITHUB_SHA" --arg d "$(jq -r .i3.config_digest ../build/subjects.json)" '{commit: $c, i3_config_digest: $d}' > out/subject.json
           echo "=== w2 fetch-failure lines (Q09b diagnostics)"
           grep -h -A2 "Failed locking of external tasks" evidence/log-*-w2.log 2>/dev/null | sed -E 's/^[0-9T:.Z-]+ //; s/[0-9a-f]{8}-[0-9a-f-]{27}/<uuid>/g' | sort | uniq -c | sort -rn | head -12
+          grep -hoE "Received HTTP response headers after [0-9.]+ms - [0-9]{3}" evidence/log-*-w2.log 2>/dev/null | sed -E 's/after [0-9.]+ms/after <t>ms/' | sort | uniq -c
           echo "=== end"
           echo "validator=$v comparator=$c"
           [ $v = 0 ] && [ $c = 0 ]

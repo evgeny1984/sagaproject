@@ -10,7 +10,8 @@ Derived from the P1 evaluator (H1 v3.8 evaluate.py, sha256 ea908e81...) by readi
   D10/D11) are removed; candidate technical evidence is validated by validate_candidate.py before this comparator runs;
 - the harness binding is the reviewed P2 manifest (MANIFEST-P2.sha256) instead of the H1 v3.8 hash list;
 - the frozen reference observations must match --frozen-sha256 (fail closed, exit 2);
-- the Q09b negative-connectivity log rule recognises the Camunda.Worker 0.16.0 message (see WORKER_FETCH_FAILURE).
+- the Q09b negative-connectivity log rule recognises the Camunda.Worker 0.16.0 message (see WORKER_FETCH_FAILURE) and,
+  because of the approved port change, a 404 answered by the worker's own listener at localhost:8080 (WORKER_SELF_404).
 
 1. Verifies MANIFEST-P2.sha256 next to this file against --manifest, every listed file, and the oracle against it.
 2. Verifies the evidence bundle: MANIFEST.sha256 complete and matching, phase markers, clean secret scan, verified teardown.
@@ -34,6 +35,7 @@ ENGINE_DEMO_KEYS = ("invoice", "ReviewInvoice")
 # (0.12.0: 'Failed receiving of external tasks. Reason: "<message>"'). Observed in the 0.16.0 package strings.
 WORKER_FETCH_FAILURE = r"Failed locking of external tasks\. Reason: (.*?)\s*$"
 WORKER_FETCH_FAILURE_ANY = "Failed locking of external tasks"
+WORKER_SELF_404 = "Response status code does not indicate success: 404 (Not Found)."
 MANIFEST = "MANIFEST-P2.sha256"
 DUMP_SECTIONS = ("process-instance", "activity-instance", "variable-instance",
                  "external-task-log", "incident", "locked-external-tasks")
@@ -349,6 +351,28 @@ def max_overlap(intervals):
 
 # ---------- observation ----------
 
+def dev_connectivity(w2):
+    """Q09b negative connectivity of the Development worker (H1-12d, P2 self-404 rule); INCOMPLETE if not affirmative."""
+    fetch_urls = re.findall(r"Sending HTTP request POST (\S+/external-task/fetchAndLock)\s*$", w2, re.M)
+    fail_reasons = re.findall(WORKER_FETCH_FAILURE, w2, re.M)
+    need(fetch_urls and all(u == "http://localhost:8080/engine-rest/external-task/fetchAndLock" for u in fetch_urls),
+         "Q09b: no fetch attempt of the Development worker to localhost:8080 recorded, or a fetch to another host")
+    # P2 (port 80 -> 8080): the Development worker's hard-coded engine address localhost:8080 is now the worker's own
+    # listener inside its container, so a fetch is answered 404 by the worker itself instead of being refused. Both are
+    # negative connectivity to the engine. A 404 is accepted only if every fetch response the worker received was 404;
+    # any 2xx response counts as reaching the engine.
+    responses = re.findall(r"Received HTTP response headers after [0-9.]+ms - (\d{3})\s*$", w2, re.M)
+    refused = sum(1 for r in fail_reasons if r == "Connection refused (localhost:8080)")
+    self404 = sum(1 for r in fail_reasons if r == WORKER_SELF_404)
+    need(fail_reasons and refused + self404 == len(fail_reasons)
+         and w2.count(WORKER_FETCH_FAILURE_ANY) == len(fail_reasons),
+         "Q09b: Development worker fetch failures are not all connection refusals or self-404s of localhost:8080")
+    need(self404 == 0 or (responses and all(c == "404" for c in responses)),
+         "Q09b: a self-404 is claimed but the worker received fetch responses other than 404")
+    dev_reached = any(c.startswith("2") for c in responses) if self404 else "Received HTTP response" in w2
+    return fetch_urls, refused, self404, dev_reached
+
+
 def observe(ev, oracle, pins, bundle_kv, window):
     obs = {}
     # Candidate build identity, base images, closure, port and user are validated by validate_candidate.py (P2-R01).
@@ -494,16 +518,11 @@ def observe(ev, oracle, pins, bundle_kv, window):
     w2 = read(ev, next((f for f in sorted(os.listdir(ev)) if re.match(r"log-.*-w2\.log$", f)), "log-w2-missing"))
     # H1-12d: affirmative negative-connectivity evidence: fetch attempts only to localhost:8080, at least one, and every
     # recorded fetch failure is a connection refusal of localhost:8080. Generic or other failures are insufficient.
-    fetch_urls = re.findall(r"Sending HTTP request POST (\S+/external-task/fetchAndLock)\s*$", w2, re.M)
-    fail_reasons = re.findall(WORKER_FETCH_FAILURE, w2, re.M)
-    need(fetch_urls and all(u == "http://localhost:8080/engine-rest/external-task/fetchAndLock" for u in fetch_urls),
-         "Q09b: no fetch attempt of the Development worker to localhost:8080 recorded, or a fetch to another host")
-    need(fail_reasons and all(r == "Connection refused (localhost:8080)" for r in fail_reasons)
-         and w2.count(WORKER_FETCH_FAILURE_ANY) == len(fail_reasons),
-         "Q09b: Development worker fetch failures are not all connection refusals of localhost:8080")
-    dev_reached = "Received HTTP response" in w2
+    fetch_urls, refused, self404, dev_reached = dev_connectivity(w2)
     obs["Q09b_lock"] = {"stale_lock": lock, "dev_worker_reached_engine": dev_reached,
-                        "dev_fetch_attempts": len(fetch_urls), "dev_connection_refused": len(fail_reasons)}
+                        "dev_fetch_attempts": len(fetch_urls), "dev_connection_refused": refused}
+    if self404:
+        obs["Q09b_lock"]["dev_self_404"] = self404
     wt = read(ev, "q09b-worker.txt")
     running, _ = state_line(wt, "Q09b worker")
     hc, hb = http_block(wt.split("\n", 1)[1] if "\n" in wt else "", "Q09b health")

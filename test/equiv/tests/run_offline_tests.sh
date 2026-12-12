@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI-CICD-01 P2 harness offline controls (E-OFF, every run): NC-H1..NC-H5 and the F-10 logging control.
+# AI-CICD-01 P2 harness offline controls (E-OFF, every run): NC-H1..NC-H6 and the F-10 logging control.
 # Usage: test/equiv/tests/run_offline_tests.sh   (exit 0 only if every control gives the expected result)
 set -u -o pipefail
 export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
@@ -70,6 +70,32 @@ pairs, open_ = c.handler_log(log)
 sys.exit(0 if len(pairs["t1"]) == 1 and not open_ else 1)
 PY
 expect "F-10 library duplicate log lines not counted" ok python3 -I -B "$T/f10.py" "$H/compare.py"
+
+# NC-H6: Q09b Development-worker negative connectivity (refusals, self-404 only with 404 responses, nothing else)
+cat >"$T/h6.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("c", sys.argv[1]); c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+U = "http://localhost:8080/engine-rest/external-task/fetchAndLock"
+def log(reason, status=None):
+    l = ["2026-12-12T13:28:20.0Z       Sending HTTP request POST " + U]
+    if status: l.append("2026-12-12T13:28:20.1Z       Received HTTP response headers after 1.2ms - " + status)
+    l.append("2026-12-12T13:28:20.2Z       Failed locking of external tasks. Reason: " + reason)
+    return "\n".join(l * 2)
+case = sys.argv[2]
+w2 = {"refused": log("Connection refused (localhost:8080)"),
+      "self404": log(c.WORKER_SELF_404, "404"),
+      "self404_with_200": log(c.WORKER_SELF_404, "404") + "\n2026-12-12T13:28:21.0Z       Received HTTP response headers after 2.0ms - 200",
+      "other": log("Name or service not known (camunda:8080)")}[case]
+try:
+    _, refused, self404, reached = c.dev_connectivity(w2)
+except c.Incomplete:
+    sys.exit(1)
+sys.exit(0 if not reached and refused + self404 == 2 else 1)
+PY
+expect "NC-H6 refusals accepted" ok python3 -I -B "$T/h6.py" "$H/compare.py" refused
+expect "NC-H6 self-404 with only 404 responses accepted" ok python3 -I -B "$T/h6.py" "$H/compare.py" self404
+expect "NC-H6 self-404 with a 200 response rejected" fail python3 -I -B "$T/h6.py" "$H/compare.py" self404_with_200
+expect "NC-H6 other failure reason rejected" fail python3 -I -B "$T/h6.py" "$H/compare.py" other
 
 echo "harness offline controls: $pass passed, $fail failed"
 [ $fail = 0 ]
