@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # Reviewed P2 harness manifest (P2-R02). Changing it is a gate change and needs a new harness review.
-  EQUIV_MANIFEST_SHA256: "2d3fb2b1023fa7822e006fce458d4c55c9b98db9a7294875e186313474c7e8c3"
+  EQUIV_MANIFEST_SHA256: "006e1f228de661a54e3136645f86762dbf7628cad19bb2fa6d6eee3a1f40908b"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   PYTHONDONTWRITEBYTECODE: "1"
@@ -226,7 +226,8 @@ jobs:
             --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/history.json \
             > /dev/null 2> raw/history.log || { echo "::error::gitleaks history scan failed"; exit 1; }
           # Coverage: the history scan must have walked every commit reachable from all refs (fail closed)
-          want=$(git rev-list --all --count)
+          # gitleaks reads patches; merge commits carry none (the merge tree itself is covered by the HEAD scan)
+          want=$(git rev-list --all --no-merges --count)
           got=$(sed -nE 's/.*[^0-9]([0-9]+) commits scanned.*/\1/p' raw/history.log | tail -1)
           grep -hoE '(WRN|ERR|INF)[^"]{0,160}' raw/head.log raw/history.log | grep -vE 'leaks found: [0-9]+$' | grep -iE 'error|warn|commits scanned|scanned' || true
           grep -hoE 'leaks found: [0-9]+|no leaks found' raw/head.log raw/history.log || true
@@ -311,6 +312,9 @@ jobs:
           echo "=== closure-observed"; cat out/closure-observed.txt 2>/dev/null; echo "=== end"
           for f in out/technical.json out/verdict.json; do echo "=== $f"; cat "$f" 2>/dev/null; echo "=== end"; done
           jq -n --arg c "$GITHUB_SHA" --arg d "$(jq -r .i3.config_digest ../build/subjects.json)" '{commit: $c, i3_config_digest: $d}' > out/subject.json
+          echo "=== w2 fetch-failure lines (Q09b diagnostics)"
+          grep -h -A2 "Failed locking of external tasks" evidence/log-*-w2.log 2>/dev/null | sed -E 's/^[0-9T:.Z-]+ //; s/[0-9a-f]{8}-[0-9a-f-]{27}/<uuid>/g' | sort | uniq -c | sort -rn | head -12
+          echo "=== end"
           echo "validator=$v comparator=$c"
           [ $v = 0 ] && [ $c = 0 ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -22,6 +22,13 @@ FROM scratch AS assets-out
 COPY --from=build /src/src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/obj/project.assets.json /
 
 FROM ${RUNTIME_IMAGE} AS final
+# OS security patch on top of the pinned runtime (Trivy HIGH CVE-2026-136270, glibc). Exact versions, signed Ubuntu archive.
+# Remove this layer once a rebuilt runtime image digest carries the fixed packages.
+ARG GLIBC_FIXED=2.39-0ubuntu8.13
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends --only-upgrade "libc6=${GLIBC_FIXED}" "libc-bin=${GLIBC_FIXED}" \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /var/log/apt /var/log/dpkg.log \
+ && mkdir -p /app
 WORKDIR /app
 COPY --from=build /app/publish .
 USER $APP_UID

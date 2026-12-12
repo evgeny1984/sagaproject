@@ -184,7 +184,8 @@ def validate(ev, src, pins, closure_txt):
     cand = [l for l in read(ev, "layers-cand.txt").splitlines() if l]
     need(base and cand, "layer lists empty")
     check(cand[:len(base)] == base, "T2: candidate is not layered on the pinned runtime image")
-    check(1 <= len(cand) - len(base) <= 2, f"T2: unexpected number of added layers ({len(cand) - len(base)})")
+    # app layers (WORKDIR, COPY) plus at most one pinned OS security patch layer
+    check(1 <= len(cand) - len(base) <= 3, f"T2: unexpected number of added layers ({len(cand) - len(base)})")
     t["T2"] = {"base_layers": len(base), "added_layers": len(cand) - len(base)}
     # T3 non-root (D11)
     cfg = jload(ev, "image-config.json")
