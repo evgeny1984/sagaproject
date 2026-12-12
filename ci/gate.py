@@ -105,10 +105,20 @@ def check_sca(rep, policy, exc):
         ps = doc.get("projects")
         if not isinstance(ps, list) or not any(str(p.get("path", "")).replace("\\", "/").endswith(proj) for p in ps):
             raise GateFail(f"SCA {proj}: project missing from the listing")
-        for p in ps:
-            fws = p.get("frameworks")
-            if not isinstance(fws, list) or not fws:
+        # Coverage: the full package listing must resolve every project for at least one framework. In the
+        # --vulnerable listing a project without vulnerable packages has no "frameworks" key (observed, SDK 10.0.405).
+        full = load(os.path.join(rep, f"dotnet/sca-all-{n}.json"), f"SCA listing {proj}")
+        fps = full.get("projects")
+        if full.get("problems") or not isinstance(fps, list) or not any(
+                str(p.get("path", "")).replace("\\", "/").endswith(proj) for p in fps):
+            raise GateFail(f"SCA {proj}: full package listing incomplete")
+        for p in fps:
+            if not isinstance(p.get("frameworks"), list) or not p["frameworks"]:
                 raise GateFail(f"SCA {proj}: no framework listed")
+        for p in ps:
+            fws = p.get("frameworks", [])
+            if not isinstance(fws, list):
+                raise GateFail(f"SCA {proj}: malformed vulnerability listing")
             for fw in fws:
                 for kind in ("topLevelPackages", "transitivePackages"):
                     for pkg in fw.get(kind) or []:
@@ -233,27 +243,55 @@ def check_equiv(rep):
 
 
 def evaluate(needs, rep, policy, exc_doc, now):
-    report = {"checks": []}
+    """Every domain is evaluated (fail closed); the report lists all failures, the first one is the reason."""
+    report = {"checks": [], "failures": []}
     def ok(name, **extra):
         report["checks"].append({"check": name, "result": "pass", **extra})
-    check_jobs(needs, policy); ok("required jobs")
-    exc = valid_exceptions(exc_doc, policy, now); ok("exceptions", entries=len(exc))
-    subj = check_subjects(rep); ok("subjects", commit=subj["commit"], i3=subj["i3"]["config_digest"])
-    check_i1(rep); ok("I1 determinism")
-    f, b = check_sca(rep, policy, exc)
-    if b:
-        raise GateFail(f"SCA: {len(b)} blocking finding(s) {b[:3]}")
-    ok("SCA", findings=f)
-    f, b = check_sast(rep, policy, exc)
-    if b:
-        raise GateFail(f"SAST: {len(b)} blocking finding(s) {b[:3]}")
-    ok("SAST", findings=len(f))
-    check_secrets(rep, policy); ok("secrets")
-    f, b = check_container(rep, policy, exc, subj, now)
-    if b:
-        raise GateFail(f"container: {len(b)} blocking finding(s) {b[:3]}")
-    ok("container and SBOM", findings=len(f))
-    check_equiv(rep); ok("EQUIV")
+    def domain(fn):
+        try:
+            fn()
+        except GateFail as x:
+            report["failures"].append(str(x))
+        except (KeyError, TypeError, AttributeError, OSError, UnicodeDecodeError, ValueError) as x:
+            report["failures"].append(f"invalid gate input ({type(x).__name__}: {x})")
+    st = {}
+    def jobs():
+        check_jobs(needs, policy); ok("required jobs")
+    def exceptions():
+        st["exc"] = valid_exceptions(exc_doc, policy, now); ok("exceptions", entries=len(st["exc"]))
+    def subjects():
+        st["subj"] = check_subjects(rep); ok("subjects", commit=st["subj"]["commit"], i3=st["subj"]["i3"]["config_digest"])
+    def i1():
+        check_i1(rep); ok("I1 determinism")
+    def sca():
+        f, b = check_sca(rep, policy, st["exc"])
+        if b:
+            raise GateFail(f"SCA: {len(b)} blocking finding(s) {b[:3]}")
+        ok("SCA", findings=f)
+    def sast():
+        f, b = check_sast(rep, policy, st["exc"])
+        if b:
+            raise GateFail(f"SAST: {len(b)} blocking finding(s) {b[:3]}")
+        ok("SAST", findings=len(f))
+    def secrets():
+        check_secrets(rep, policy); ok("secrets")
+    def container():
+        f, b = check_container(rep, policy, st["exc"], st["subj"], now)
+        if b:
+            raise GateFail(f"container: {len(b)} blocking finding(s) {b[:3]}")
+        ok("container and SBOM", findings=len(f))
+    def equiv():
+        check_equiv(rep); ok("EQUIV")
+    for fn in (jobs, exceptions, subjects, i1):
+        domain(fn)
+    for fn, deps in ((sca, ("exc",)), (sast, ("exc",)), (secrets, ()), (container, ("exc", "subj")), (equiv, ())):
+        missing = [d for d in deps if d not in st]
+        if missing:
+            report["failures"].append(f"{fn.__name__}: not evaluated (prerequisite {', '.join(missing)} failed)")
+        else:
+            domain(fn)
+    if report["failures"]:
+        raise GateFail(report["failures"][0], report)
     return report
 
 
@@ -270,13 +308,17 @@ def main(argv):
         report = evaluate(load(needs_p, "needs"), rep, load(pol_p, "policy"), load(exc_p, "exceptions"), now)
         report["gate"] = "PASS"
     except GateFail as x:
-        report = {"gate": "FAIL", "reason": str(x)}
+        report = {"gate": "FAIL", "reason": str(x.args[0])}
+        if len(x.args) > 1:
+            report.update({"failures": x.args[1]["failures"], "checks": x.args[1]["checks"]})
     except (KeyError, TypeError, AttributeError, OSError, UnicodeDecodeError) as x:
         report = {"gate": "FAIL", "reason": f"invalid gate input ({type(x).__name__}: {x})"}
     if out:
         with open(out, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, sort_keys=True)
     print("GATE " + report["gate"] + (f": {report['reason']}" if "reason" in report else ""))
+    for r in report.get("failures", [])[1:]:
+        print("  also: " + r)
     return 0 if report["gate"] == "PASS" else 1
 
 

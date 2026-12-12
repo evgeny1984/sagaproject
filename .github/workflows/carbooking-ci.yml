@@ -180,7 +180,8 @@ jobs:
           n=0
           for p in "$APP_DIR/Sp.CarBooking.Api.csproj" "$TEST_DIR/Sp.CarBooking.Api.Tests.csproj"; do
             dotnet list "$p" package --vulnerable --include-transitive --format json --output-version 1 > "out/sca-$n.json"
-            jq -e '.projects | length >= 1' "out/sca-$n.json" >/dev/null
+            dotnet list "$p" package --include-transitive --format json --output-version 1 > "out/sca-all-$n.json"
+            jq -e '.projects | length >= 1' "out/sca-$n.json" "out/sca-all-$n.json" >/dev/null
             n=$((n+1))
           done
           jq -n --arg c "$GITHUB_SHA" '{commit: $c}' > out/subject.json
@@ -375,7 +376,7 @@ jobs:
             --exceptions ci/vuln-exceptions.json --now "$(date -u +%s)" --out gate-report.json; rc=$?
           {
             echo "## AI-CICD-01 gate: $(jq -r .gate gate-report.json)"
-            jq -r 'if .reason then "Reason: " + .reason else empty end' gate-report.json
+            jq -r '(.failures // []) | map("- " + .) | .[]' gate-report.json
             echo; echo "Jobs: $(jq -c 'map_values(.result)' needs.json)"
           } >> "$GITHUB_STEP_SUMMARY"
           exit $rc

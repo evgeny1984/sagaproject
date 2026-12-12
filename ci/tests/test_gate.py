@@ -23,6 +23,7 @@ def iso(t):
 def base():
     sca = lambda path: {"version": 1, "projects": [{"path": f"/w/{path}", "frameworks": [{"framework": "net10.0",
               "topLevelPackages": [{"id": "Camunda.Worker", "resolvedVersion": "0.16.0"}], "transitivePackages": []}]}]}
+    clean = lambda path: {"version": 1, "parameters": "--vulnerable --include-transitive", "projects": [{"path": f"/w/{path}"}]}
     return {
         "needs.json": {j: {"result": "success"} for j in POLICY["required_jobs"]},
         "build/subjects.json": {"commit": C, "run_id": 1, "i2": {"sha256": "c" * 64}, "i3": {"config_digest": I3, "archive_sha256": "d" * 64}},
@@ -30,8 +31,10 @@ def base():
         "dotnet/subject.json": {"commit": C},
         "scan/subject.json": {"commit": C, "i3_config_digest": I3},
         "equiv/subject.json": {"commit": C, "i3_config_digest": I3},
-        "dotnet/sca-0.json": sca(POLICY["expected_projects"][0]),
-        "dotnet/sca-1.json": sca(POLICY["expected_projects"][1]),
+        "dotnet/sca-0.json": clean(POLICY["expected_projects"][0]),
+        "dotnet/sca-1.json": clean(POLICY["expected_projects"][1]),
+        "dotnet/sca-all-0.json": sca(POLICY["expected_projects"][0]),
+        "dotnet/sca-all-1.json": sca(POLICY["expected_projects"][1]),
         "dotnet/audit-props.txt": "NuGetAudit=true NuGetAuditMode=all\nNuGetAudit=true NuGetAuditMode=all\n",
         "dotnet/codeql/csharp.sarif": {"runs": [{"tool": {"driver": {"rules": [{"id": "cs/x", "properties": {"security-severity": "6.9"}}]}},
                                                 "invocations": [{"executionSuccessful": True}], "results": []}]},
@@ -107,7 +110,7 @@ for j in POLICY["required_jobs"]:
     for r in ("failure", "cancelled", "skipped"):
         CASES.append((f"job {j} {r}", setp("needs.json", j, "result", r), False))
     CASES.append((f"job {j} missing", lambda f, j=j: f["needs.json"].pop(j), False))
-for rel in ("build/subjects.json", "build/i1.json", "dotnet/sca-1.json", "dotnet/codeql/csharp.sarif", "scan/gitleaks-history.json",
+for rel in ("build/subjects.json", "build/i1.json", "dotnet/sca-1.json", "dotnet/sca-all-1.json", "dotnet/codeql/csharp.sarif", "scan/gitleaks-history.json",
             "scan/trivy-os.json", "scan/sbom.cdx.json", "equiv/out/verdict.json", "equiv/out/technical.json", "scan/trivy-version.json"):
     CASES.append((f"missing report {rel}", lambda f, rel=rel: f.__setitem__(rel, None), False))
     CASES.append((f"malformed report {rel}", lambda f, rel=rel: f.__setitem__(rel, "{not json"), False))
@@ -130,8 +133,16 @@ CASES += [
     ("exception above 14 days with fix", lambda f: f["exceptions.json"]["exceptions"].append(exc(fix_available=True, expires=iso(NOW + 20 * DAY))), False),
     ("incomplete exception", lambda f: f["exceptions.json"]["exceptions"].append({"id": "CVE-2099-0001"}), False),
     ("Medium container finding reported only", lambda f: f["scan/trivy-os.json"]["Results"][0].__setitem__("Vulnerabilities", [vuln("MEDIUM")]), True),
-    ("High fixed in SCA", lambda f: f["dotnet/sca-0.json"]["projects"][0]["frameworks"][0]["topLevelPackages"][0].__setitem__(
-        "vulnerabilities", [{"severity": "High", "advisoryurl": "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"}]), False),
+    ("High in SCA", lambda f: f["dotnet/sca-0.json"]["projects"][0].__setitem__("frameworks", [{"framework": "net10.0",
+        "topLevelPackages": [{"id": "Newtonsoft.Json", "resolvedVersion": "12.0.3", "vulnerabilities": [
+            {"severity": "High", "advisoryurl": "https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"}]}]}]), False),
+    ("Moderate in SCA reported only", lambda f: f["dotnet/sca-1.json"]["projects"][0].__setitem__("frameworks", [{"framework": "net10.0",
+        "transitivePackages": [{"id": "x", "resolvedVersion": "1", "vulnerabilities": [
+            {"severity": "Moderate", "advisoryurl": "https://github.com/advisories/GHSA-yyyy-yyyy-yyyy"}]}]}]), True),
+    ("full listing without frameworks", lambda f: f["dotnet/sca-all-1.json"]["projects"][0].pop("frameworks"), False),
+    ("full listing problems", setp("dotnet/sca-all-0.json", "problems", [{"text": "x"}]), False),
+    ("full listing project missing", setp("dotnet/sca-all-0.json", "projects", []), False),
+    ("malformed vulnerability frameworks", setp("dotnet/sca-0.json", "projects", [{"path": "/w/" + POLICY["expected_projects"][0], "frameworks": {}}]), False),
     ("SCA problems", setp("dotnet/sca-0.json", "problems", [{"text": "x"}]), False),
     ("SCA project missing", setp("dotnet/sca-1.json", "projects", []), False),
     ("NuGet audit mode not verified", lambda f: f.__setitem__("dotnet/audit-props.txt", "NuGetAudit=true\n"), False),
@@ -150,7 +161,19 @@ CASES += [
     ("candidate validator FAIL", setp("equiv/out/technical.json", "overall", "FAIL"), False),
 ]
 
+def all_domains_reported():
+    """Several blocking domains at once: the gate fails and names every one of them (combined E-LIVE NC run)."""
+    f = base()
+    f["scan/gitleaks-head.json"] = [{"RuleID": "aicicd01-nc-marker"}]
+    f["dotnet/sca-0.json"]["problems"] = [{"text": "x"}]
+    f["equiv/out/verdict.json"]["overall"] = "FAIL"
+    rc, out = run(f)
+    ok = rc == 1 and all(k in out for k in ("SCA ", "gitleaks-head.json", "EQUIV comparator: FAIL"))
+    print(("ok   " if ok else "FAIL ") + "all failing domains reported -> " + out.replace("\n", " | "))
+    return ok
+
+
 if __name__ == "__main__":
-    results = [case(n, m, p) for n, m, p in CASES]
+    results = [case(n, m, p) for n, m, p in CASES] + [all_domains_reported()]
     print(f"NC-01: {sum(results)}/{len(results)} cases as expected")
     sys.exit(0 if all(results) else 1)
