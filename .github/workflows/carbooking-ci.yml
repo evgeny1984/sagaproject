@@ -226,7 +226,13 @@ jobs:
             git /repo --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.gitleaksignore --log-opts="--full-history HEAD" \
             --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/history.json \
             > /dev/null 2> raw/history.log || { echo "::error::gitleaks history scan failed"; exit 1; }
-          # Coverage: the history scan must have walked every commit reachable from all refs (fail closed)
+          # Allowlist exercise: the same history scan without any allowlist must find exactly the allowlisted entries
+          docker run --rm --network none -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$PWD:/repo:ro" -v /dev/null:/repo/.gitleaksignore:ro -v "$PWD/raw:/r" "$G" \
+            git /repo --config /repo/.gitleaks.toml --gitleaks-ignore-path /dev/null --log-opts="--full-history HEAD" \
+            --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/history-raw.json \
+            > /dev/null 2> raw/history-raw.log || { echo "::error::gitleaks raw history scan failed"; exit 1; }
+          # Coverage: the history scan must have walked every commit of the tested history (fail closed)
           # Scope: the history of the tested commit (what would be merged), not other branches of the repository.
           # gitleaks reads patches; merge commits carry none (the merge tree itself is covered by the HEAD scan)
           want=$(git rev-list --no-merges --count HEAD)
@@ -236,7 +242,7 @@ jobs:
           jq -n --argjson w "$want" --arg g "${got:-}" '{commits_expected: $w, commits_scanned: ($g | tonumber? // null)}' | tee out/gitleaks-history-coverage.json
           [ "${got:-x}" = "$want" ] || { echo "::error::gitleaks history coverage ${got:-unknown} != $want commits"; exit 1; }
           # Publish only identifying fields; never the matched text
-          for f in head history; do
+          for f in head history history-raw; do
             jq -e 'type == "array"' "raw/$f.json" > /dev/null || { echo "::error::gitleaks $f report missing"; exit 1; }
             jq '[.[] | {RuleID, File, Commit, StartLine, Fingerprint}]' "raw/$f.json" > "out/gitleaks-$f.json"
           done
@@ -245,6 +251,7 @@ jobs:
           # The history allowlist is the repository's .gitleaksignore; none in the repository = zero entries
           if [ -e .gitleaksignore ]; then cp .gitleaksignore out/gitleaksignore.txt; else : > out/gitleaksignore.txt; fi
           jq -c '.[]' out/gitleaks-head.json out/gitleaks-history.json
+          echo "allowlist exercise (history without allowlist):"; jq -c '.[] | {RuleID, Fingerprint}' out/gitleaks-history-raw.json
           [ "$(jq length out/gitleaks-head.json)" = 0 ] && [ "$(jq length out/gitleaks-history.json)" = 0 ]
       - name: Container scan and SBOM (Trivy)
         if: always()

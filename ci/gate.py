@@ -188,6 +188,15 @@ def check_secrets(rep, policy):
         if os.path.isfile(ign) else None
     if lines is None or len(lines) > policy["history_allowlist_max_entries"]:
         raise GateFail("secrets: history allowlist missing or above the approved size")
+    raw = load(os.path.join(rep, "scan/gitleaks-history-raw.json"), "gitleaks-history-raw.json")
+    if not isinstance(raw, list):
+        raise GateFail("gitleaks-history-raw.json: malformed")
+    found = {str(f.get("Fingerprint", "")) for f in raw}
+    allow = {l.strip() for l in lines}
+    if not allow <= found:
+        raise GateFail(f"secrets: {len(allow - found)} allowlist entr(y/ies) not matched by any finding (stale or undetected)")
+    if len(found - allow) != 0:
+        raise GateFail("secrets: history findings outside the allowlist")
     head = load(os.path.join(rep, "scan/gitleaks-head-meta.json"), "gitleaks HEAD meta")
     if head.get("ignore_file_used") is not False:
         raise GateFail("secrets: the HEAD scan must not use any exception")

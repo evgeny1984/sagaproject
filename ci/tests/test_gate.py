@@ -42,7 +42,8 @@ def base():
         "dotnet/codeql-files.txt": "src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/Program.cs\n",
         "scan/gitleaks-head.json": [], "scan/gitleaks-history.json": [],
         "scan/gitleaks-head-meta.json": {"ignore_file_used": False},
-        "scan/gitleaksignore.txt": "0000000000000000000000000000000000000000:path:rule:1\n",
+        "scan/gitleaksignore.txt": "# comment\n0000000000000000000000000000000000000000:path:rule:1\n",
+        "scan/gitleaks-history-raw.json": [{"RuleID": "rule", "Fingerprint": "0000000000000000000000000000000000000000:path:rule:1"}],
         "scan/trivy-version.json": {"VulnerabilityDB": {"UpdatedAt": iso(NOW - 3600)}},
         "scan/scan-time.json": {"epoch": NOW - 60},
         "scan/trivy-os.json": {"Metadata": {"ImageID": I3, "OS": {"Family": "ubuntu", "Name": "24.04"}}, "Results": [{"Vulnerabilities": []}]},
@@ -110,7 +111,7 @@ for j in POLICY["required_jobs"]:
     for r in ("failure", "cancelled", "skipped"):
         CASES.append((f"job {j} {r}", setp("needs.json", j, "result", r), False))
     CASES.append((f"job {j} missing", lambda f, j=j: f["needs.json"].pop(j), False))
-for rel in ("build/subjects.json", "build/i1.json", "dotnet/sca-1.json", "dotnet/sca-all-1.json", "dotnet/codeql/csharp.sarif", "scan/gitleaks-history.json",
+for rel in ("build/subjects.json", "build/i1.json", "dotnet/sca-1.json", "dotnet/sca-all-1.json", "scan/gitleaks-history-raw.json", "dotnet/codeql/csharp.sarif", "scan/gitleaks-history.json",
             "scan/trivy-os.json", "scan/sbom.cdx.json", "equiv/out/verdict.json", "equiv/out/technical.json", "scan/trivy-version.json"):
     CASES.append((f"missing report {rel}", lambda f, rel=rel: f.__setitem__(rel, None), False))
     CASES.append((f"malformed report {rel}", lambda f, rel=rel: f.__setitem__(rel, "{not json"), False))
@@ -155,6 +156,9 @@ CASES += [
     ("secret in HEAD", lambda f: f.__setitem__("scan/gitleaks-head.json", [{"RuleID": "aicicd01-nc-marker"}]), False),
     ("HEAD scan used an exception", setp("scan/gitleaks-head-meta.json", "ignore_file_used", True), False),
     ("history allowlist above one entry", lambda f: f.__setitem__("scan/gitleaksignore.txt", "a:b:c:1\nd:e:f:2\n"), False),
+    ("allowlist entry not exercised (stale or undetected)", lambda f: f.__setitem__("scan/gitleaks-history-raw.json", []), False),
+    ("history finding outside the allowlist", lambda f: f["scan/gitleaks-history-raw.json"].append({"RuleID": "x", "Fingerprint": "1:p:x:2"}), False),
+    ("empty allowlist and no history findings", lambda f: (f.__setitem__("scan/gitleaksignore.txt", ""), f.__setitem__("scan/gitleaks-history-raw.json", [])), True),
     ("I1 mismatch", setp("build/i1.json", "dll_sha256", ["e" * 64, "f" * 64]), False),
     ("EQUIV FAIL", setp("equiv/out/verdict.json", "overall", "FAIL"), False),
     ("EQUIV INCOMPLETE", setp("equiv/out/verdict.json", "overall", "INCOMPLETE"), False),

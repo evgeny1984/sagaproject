@@ -11,3 +11,12 @@ id = "aicicd01-nc-marker"
 description = "AI-CICD-01 synthetic negative-control marker"
 regex = '''AICICD01-NC-[0-9a-f]{32}'''
 keywords = ["aicicd01-nc-"]
+
+# S1 detection (AC-06): the default ruleset does not report the historical kubeconfig bearer token (observed in
+# P2 E-LIVE). This rule makes the finding visible so that its single fingerprint can be allowlisted explicitly.
+[[rules]]
+id = "aicicd01-kubeconfig-token"
+description = "Bearer token in a kubeconfig user entry"
+regex = '''(?m)^\s+token:\s*['"]?([^\s'"]{20,})'''
+path = '''(?i)(kube[-_.]?config|cluster-kubeconfigs/)'''
+keywords = ["token:"]
