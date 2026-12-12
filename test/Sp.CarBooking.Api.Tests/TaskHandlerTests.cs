@@ -60,7 +60,6 @@ namespace Sp.CarBooking.Api.Tests
             var complete = Assert.IsType<CompleteResult>(result);
             Assert.Equal("Cancelling car now.", Assert.IsType<StringVariable>(complete.Variables!["CANCEL-CAR-MESSAGE"]).Value);
         }
-    }
 
         // NC-02 (throwaway, DO NOT MERGE): deliberately failing test; the required gate must block the merge.
         [Fact]
