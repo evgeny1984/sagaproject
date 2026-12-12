@@ -2,7 +2,7 @@
 # Build context: repository root (docker-compose) or a verified archive of src/Sp.Services/Sp.CarBooking/ (CI).
 # sdk:10.0 (SDK 10.0.405, runtime 10.0.16) and aspnet:10.0 (10.0.16), linux/amd64 manifests resolved 2026-12-12.
 ARG SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:10.0@sha256:87de5cc6cb291ce3cea5db0565351abee0eb95fdb3ab0c436467ddef9ba652e3
-ARG RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:10.0@sha256:f0dc895284a838b8b097657afb60a5daa7432b988f9e9aa173d01b4a672e18b5
+ARG RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:10.0@sha256:95a6f1e5c7cbc16575ea6d328f4f5614f801633752bb8f0185b71489523e94eb
 
 FROM ${SDK_IMAGE} AS build
 WORKDIR /src
@@ -24,11 +24,6 @@ COPY --from=build /src/src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/obj/proje
 FROM ${RUNTIME_IMAGE} AS final
 # OS security patch on top of the pinned runtime (Trivy HIGH CVE-2026-136270, glibc). Exact versions, signed Ubuntu archive.
 # Remove this layer once a rebuilt runtime image digest carries the fixed packages.
-ARG GLIBC_FIXED=2.39-0ubuntu8.13
-RUN apt-get update \
- && apt-get install -y --no-install-recommends --only-upgrade "libc6=${GLIBC_FIXED}" "libc-bin=${GLIBC_FIXED}" \
- && rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /var/log/apt /var/log/dpkg.log \
- && mkdir -p /app
 WORKDIR /app
 COPY --from=build /app/publish .
 USER $APP_UID
