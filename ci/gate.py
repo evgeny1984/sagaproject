@@ -80,11 +80,15 @@ def check_subjects(rep):
         raise GateFail("subjects.json: commit missing")
     if not (isinstance(i3, str) and re.match(r"^sha256:[0-9a-f]{64}$", i3)):
         raise GateFail("subjects.json: I3 digest missing")
+    return subj
+
+
+def check_bindings(rep, subj):
+    commit, i3 = subj["commit"], subj["i3"]["config_digest"]
     for job, needs_i3 in (("dotnet", False), ("scan", True), ("equiv", True)):
         s = load(os.path.join(rep, f"{job}/subject.json"), f"{job} subject")
         if s.get("commit") != commit or (needs_i3 and s.get("i3_config_digest") != i3):
             raise GateFail(f"{job}: report subject differs from subjects.json")
-    return subj
 
 
 def check_i1(rep):
@@ -270,6 +274,8 @@ def evaluate(needs, rep, policy, exc_doc, now):
         st["exc"] = valid_exceptions(exc_doc, policy, now); ok("exceptions", entries=len(st["exc"]))
     def subjects():
         st["subj"] = check_subjects(rep); ok("subjects", commit=st["subj"]["commit"], i3=st["subj"]["i3"]["config_digest"])
+    def bindings():
+        check_bindings(rep, st["subj"]); ok("report subjects")
     def i1():
         check_i1(rep); ok("I1 determinism")
     def sca():
@@ -293,7 +299,7 @@ def evaluate(needs, rep, policy, exc_doc, now):
         check_equiv(rep); ok("EQUIV")
     for fn in (jobs, exceptions, subjects, i1):
         domain(fn)
-    for fn, deps in ((sca, ("exc",)), (sast, ("exc",)), (secrets, ()), (container, ("exc", "subj")), (equiv, ())):
+    for fn, deps in ((bindings, ("subj",)), (sca, ("exc",)), (sast, ("exc",)), (secrets, ()), (container, ("exc", "subj")), (equiv, ())):
         missing = [d for d in deps if d not in st]
         if missing:
             report["failures"].append(f"{fn.__name__}: not evaluated (prerequisite {', '.join(missing)} failed)")

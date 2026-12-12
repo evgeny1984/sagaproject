@@ -177,7 +177,18 @@ def all_domains_reported():
     return ok
 
 
+def container_without_equiv():
+    """A missing EQUIV report must not hide a blocking container finding (NC-05 next to a failed EQUIV job)."""
+    f = base()
+    f["equiv/subject.json"] = None
+    f["scan/trivy-os.json"]["Results"][0]["Vulnerabilities"] = [vuln("HIGH", fix="2")]
+    rc, out = run(f)
+    ok = rc == 1 and "equiv subject" in out and "container: 1 blocking" in out
+    print(("ok   " if ok else "FAIL ") + "container reported without EQUIV -> " + out.replace("\n", " | "))
+    return ok
+
+
 if __name__ == "__main__":
-    results = [case(n, m, p) for n, m, p in CASES] + [all_domains_reported()]
+    results = [case(n, m, p) for n, m, p in CASES] + [all_domains_reported(), container_without_equiv()]
     print(f"NC-01: {sum(results)}/{len(results)} cases as expected")
     sys.exit(0 if all(results) else 1)

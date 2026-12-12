@@ -417,7 +417,7 @@ jobs:
           {
             echo "gate_change=$gc"; echo; echo "Gate inputs changed:$hits" | head -c 4000; echo
             echo "tested=$GITHUB_SHA tested^1=$p1 (base $BASE) tested^2=$p2 (head $HEAD_SHA)"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$p1" = "$BASE" ] && [ "$p2" = "$HEAD_SHA" ]
 
   attest:
