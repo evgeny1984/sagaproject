@@ -151,6 +151,9 @@ jobs:
       - name: Restore (locked, audited) and build
         run: |
           set -euo pipefail
+          for f in "$APP_DIR/packages.lock.json" "$TEST_DIR/packages.lock.json"; do
+            test -s "$f" || { echo "::error::committed lock file missing: $f"; exit 1; }
+          done
           dotnet restore "$TEST_DIR/Sp.CarBooking.Api.Tests.csproj" --locked-mode
           dotnet build "$TEST_DIR/Sp.CarBooking.Api.Tests.csproj" -c Release --no-restore
       - name: Unit tests
