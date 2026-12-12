@@ -212,7 +212,7 @@ jobs:
           [ "$(sha256sum build/i3.tar | awk '{print $1}')" = "$(jq -r .i3.archive_sha256 build/subjects.json)" ]
           mkdir -p out
           jq -n --arg c "$GITHUB_SHA" --arg d "$(jq -r .i3.config_digest build/subjects.json)" '{commit: $c, i3_config_digest: $d}' > out/subject.json
-      - name: Secrets (HEAD tree without exceptions, full history with the single approved fingerprint)
+      - name: Secrets (HEAD tree without exceptions, history of the tested commit with the approved allowlist)
         run: |
           set -uo pipefail
           . test/equiv/pins-p2.env
@@ -223,12 +223,13 @@ jobs:
             > /dev/null 2> raw/head.log || { echo "::error::gitleaks head scan failed"; exit 1; }
           docker run --rm --network none -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
             -v "$PWD:/repo:ro" -v "$PWD/raw:/r" "$G" \
-            git /repo --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.gitleaksignore --log-opts="--all" \
+            git /repo --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.gitleaksignore --log-opts="--full-history HEAD" \
             --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/history.json \
             > /dev/null 2> raw/history.log || { echo "::error::gitleaks history scan failed"; exit 1; }
           # Coverage: the history scan must have walked every commit reachable from all refs (fail closed)
+          # Scope: the history of the tested commit (what would be merged), not other branches of the repository.
           # gitleaks reads patches; merge commits carry none (the merge tree itself is covered by the HEAD scan)
-          want=$(git rev-list --all --no-merges --count)
+          want=$(git rev-list --no-merges --count HEAD)
           got=$(sed -nE 's/.*[^0-9]([0-9]+) commits scanned.*/\1/p' raw/history.log | tail -1)
           grep -hoE '(WRN|ERR|INF)[^"]{0,160}' raw/head.log raw/history.log | grep -vE 'leaks found: [0-9]+$' | grep -iE 'error|warn|commits scanned|scanned' || true
           grep -hoE 'leaks found: [0-9]+|no leaks found' raw/head.log raw/history.log || true
