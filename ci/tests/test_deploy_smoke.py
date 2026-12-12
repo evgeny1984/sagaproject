@@ -86,7 +86,12 @@ CASES = [("valid smoke", {}, 0),
          ("Q01 observation missing (INCOMPLETE)", {"q01": None}, 2),
          ("Q03 Task_BookCar 999 ms", {"book_ms": 999}, 1),
          ("Q03 Task_BookCar exactly 1000 ms", {"book_ms": 1000}, 0),
-         ("Q03 Task_BookCar without duration", {"book_ms": None}, 1)]
+         ("Q03 Task_BookCar without duration", {"book_ms": None}, 1),
+         # MP1-PR02: non-finite or non-numeric durations
+         ("Q03 Task_BookCar NaN", {"book_ms": float("nan")}, 1),
+         ("Q03 Task_BookCar Infinity", {"book_ms": float("inf")}, 1),
+         ("Q03 Task_BookCar boolean", {"book_ms": True}, 1),
+         ("Q03 Task_BookCar string", {"book_ms": "1500"}, 1)]
 
 # ---------- isolation and teardown (P3-ARCH-05, ARCH precision 1) ----------
 NET = "aicicd01-9_isolated"
@@ -142,7 +147,19 @@ ISO = [("isolation valid (exposed port without host binding)", None, 0),
        ("probe driver container missing (INCOMPLETE)", lambda f: f["containers.json"].pop(2), 2),
        ("unexpected extra container (INCOMPLETE)", lambda f: f["containers.json"].append(container("other")), 2),
        ("container of another project", lambda f: f["containers.json"].__setitem__(0, container("camunda", project="x")), 1),
-       ("malformed inspect JSON (INCOMPLETE)", lambda f: f.__setitem__("containers.json", "[{"), 2)]
+       ("malformed inspect JSON (INCOMPLETE)", lambda f: f.__setitem__("containers.json", "[{"), 2),
+       # MP1-PR01: the port maps must be observed; explicit empty/null maps stay valid
+       ("worker NetworkSettings.Ports missing (INCOMPLETE)", lambda f: wk(f)["NetworkSettings"].pop("Ports"), 2),
+       ("worker HostConfig.PortBindings missing (INCOMPLETE)", lambda f: wk(f)["HostConfig"].pop("PortBindings"), 2),
+       ("worker both port maps missing (INCOMPLETE)", lambda f: (wk(f)["NetworkSettings"].pop("Ports"),
+                                                                 wk(f)["HostConfig"].pop("PortBindings")), 2),
+       ("probe both port maps missing (INCOMPLETE)", lambda f: (f["containers.json"][2]["NetworkSettings"].pop("Ports"),
+                                                                f["containers.json"][2]["HostConfig"].pop("PortBindings")), 2),
+       ("port maps explicitly null", lambda f: (wk(f)["NetworkSettings"].__setitem__("Ports", None),
+                                                wk(f)["HostConfig"].__setitem__("PortBindings", None)), 0),
+       ("exposed port with empty binding list", lambda f: wk(f)["NetworkSettings"].__setitem__("Ports", {"8080/tcp": []}), 0),
+       ("port map of a wrong type (INCOMPLETE)", lambda f: wk(f)["NetworkSettings"].__setitem__("Ports", ["8080/tcp"]), 2),
+       ("HostConfig missing (INCOMPLETE)", lambda f: wk(f).pop("HostConfig"), 2)]
 
 
 def td(line):

@@ -17,7 +17,7 @@ network.json (docker network inspect of the project's networks) and top.txt (doc
 Teardown: one line "down_exit=N containers=N networks=N volumes=N listing_ok=true|false".
 Each mode prints sanitized evidence lines (identifiers and counts only). Exit 0 PASS, 1 FAIL, 2 INCOMPLETE.
 """
-import importlib.util, json, os, re, sys
+import importlib.util, json, math, os, re, sys
 
 CASES = ("Q03", "Q04", "Q05")
 SERVICES = ("camunda", "worker", "driver")
@@ -65,8 +65,9 @@ def judge(c, oracle, ev):
         d += [f"{k} present" for k in e.get("absent", []) if k in i["vars"]]
         for act, ms in e.get("min_duration_ms", {}).items():
             dur = i["dur"].get(act)
-            if not isinstance(dur, (int, float)) or dur < ms:
-                d.append(f"{act} duration {dur} ms < {ms} ms")
+            # finite number only (json.loads accepts NaN/Infinity; bool is an int subclass)
+            if isinstance(dur, bool) or not isinstance(dur, (int, float)) or not math.isfinite(dur) or dur < ms:
+                d.append(f"{act} duration {dur!r} is not a finite number >= {ms} ms")
         if "worker_stdout_contains" in e and e["worker_stdout_contains"] not in log:
             d.append("worker stdout marker missing")
         diffs[case] = d
@@ -135,10 +136,14 @@ def isolation(ev, approved):
         by_service[svc] = c
         if labels.get("com.docker.compose.project") != project:
             fails.append(f"{svc}: project label differs from the network")
-        nets_of = sorted(((c.get("NetworkSettings") or {}).get("Networks") or {}).keys())
-        mode = (c.get("HostConfig") or {}).get("NetworkMode")
-        published = host_bindings((c.get("NetworkSettings") or {}).get("Ports")) + \
-            host_bindings((c.get("HostConfig") or {}).get("PortBindings"))
+        ns, hc = c.get("NetworkSettings"), c.get("HostConfig")
+        need(isinstance(ns, dict) and isinstance(hc, dict), f"{svc}: NetworkSettings or HostConfig missing")
+        # both port maps must be observed (present; null or an object); absence is not evidence of no bindings
+        need("Ports" in ns, f"{svc}: NetworkSettings.Ports missing")
+        need("PortBindings" in hc, f"{svc}: HostConfig.PortBindings missing")
+        nets_of = sorted((ns.get("Networks") or {}).keys())
+        mode = hc.get("NetworkMode")
+        published = host_bindings(ns["Ports"]) + host_bindings(hc["PortBindings"])
         lines.append(f"{svc} networks={nets_of} mode={mode} host_bindings={len(published)}")
         if nets_of != [name]:
             fails.append(f"{svc}: networks {nets_of} instead of exactly [{name}]")
