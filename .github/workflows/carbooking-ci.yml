@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # Reviewed P2 harness manifest (P2-R02). Changing it is a gate change and needs a new harness review.
-  EQUIV_MANIFEST_SHA256: "14fc4eb88997085e4da423a851c1000576d206e6bb674974bbf498e83b2e9cde"
+  EQUIV_MANIFEST_SHA256: "32019cf507548baa605c6316efefd772ded27f6182a088a0cab636e1a454d0fc"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   PYTHONDONTWRITEBYTECODE: "1"

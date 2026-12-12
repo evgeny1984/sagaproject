@@ -73,7 +73,7 @@ phase-a)
   [ "$CAND_ID" = "$want_id" ] || stop "loaded image id $CAND_ID differs from subjects.json"
   for img in "$ENGINE_PIN" "$GITLEAKS_PIN" "mcr.microsoft.com/dotnet/aspnet@$RUNTIME_AMD64"; do
     docker pull --quiet --platform "$PLATFORM" "$img" >>"$EV/pull.txt" 2>&1 || stop "digest not resolvable: $img"
-    line=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{join .RepoDigests ","}}' "$img") || stop "inspect failed: $img"
+    line=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{range $i, $d := .RepoDigests}}{{if $i}},{{end}}{{$d}}{{end}}' "$img") || stop "inspect failed: $img"
     echo "$img $line" >>"$EV/images.txt"
     echo "$line" | grep -q ' linux/amd64 ' || stop "not linux/amd64: $img"
     echo "$line" | grep -q "${img#*@}" || stop "local image does not carry the pinned digest: $img"
