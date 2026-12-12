@@ -71,7 +71,7 @@ jobs:
             --arg i2 "$(sha256sum build/i2-carbooking-publish.tar.gz | awk '{print $1}')" --arg i3 "$(sha256sum build/i3.tar | awk '{print $1}')" \
             --argjson scan "$(jq -e '.epoch | numbers' scan/scan-time.json)" --argjson now "$(date -u +%s)" \
             '{ref: $ref, sha: $sha, sha_on_main: $on_main, actor: $actor, triggering_actor: $ta, po_login: $po,
-              run: ($run[0] | {id, path, event, head_branch, head_sha, status, conclusion}), jobs: $jobs[0], subjects: $subj[0],
+              run: ($run[0] | {id, run_attempt, path, event, head_branch, head_sha, status, conclusion}), jobs: $jobs[0], subjects: $subj[0],
               artifact_digests: {i2: $i2, i3_archive: $i3}, attestation_verified: $att,
               attestations: {i2: $ai2[0], i3: $ai3[0]}, compose_images: $images[0],
               scan_epoch: $scan, now: $now, rescan_passed: false}' > facts.json
@@ -122,6 +122,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Source run R must still be the approved first attempt (P3-ARCH-06, precision 2)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '[.run_attempt, .status, .conclusion, .event, .head_branch, .head_sha] | @tsv' > source-run.tsv
+          [ "$(cat source-run.tsv)" = "$(printf '1\tcompleted\tsuccess\tpush\tmain\t%s' "$SHA")" ] \
+            || { echo "source run $RUN_ID is no longer the approved first attempt: $(cat source-run.tsv)"; exit 1; }
           gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n build -D build
           gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n scan -D scan
           [ "$(sha256sum build/i3.tar | awk '{print $1}')" = "$APPROVED_I3_ARCHIVE" ]
@@ -133,21 +138,25 @@ jobs:
           docker load -i build/i3.tar
           [ "$(docker image inspect --format '{{.Id}}' "aicicd01-carbooking:$SHA")" = "$I3_IMAGE_ID" ]
           docker pull docker.io/cibseven/cibseven@sha256:5206ff44bf87df033c8561461f39cf1c1976b95621f496a2d6369e966a1876cd
-      - name: Deploy and verify non-root
+          {
+            echo "evidence source_run=$RUN_ID source_attempt=1 sha=$SHA"
+            echo "evidence deployment_run=$GITHUB_RUN_ID deployment_attempt=$GITHUB_RUN_ATTEMPT"
+            echo "evidence approved_i3_archive_sha256=$APPROVED_I3_ARCHIVE approved_i3_config=$I3_IMAGE_ID"
+            echo "evidence scan_epoch=$scan checked_epoch=$now age_s=$((now - scan))"
+          } | tee -a evidence.txt
+      - name: Deploy
         run: |
           set -euo pipefail
           P="aicicd01-$GITHUB_RUN_ID"
           docker compose -p "$P" -f deploy/isolated-test/compose.yaml up -d --pull never camunda worker
           c=$(docker compose -p "$P" -f deploy/isolated-test/compose.yaml ps -q worker); [ -n "$c" ]
-          [ "$(docker inspect --format '{{.Image}}' "$c")" = "$I3_IMAGE_ID" ]
-          u=$(docker inspect --format '{{.Config.User}}' "$c"); [ -n "$u" ] && [ "$u" != 0 ] && [ "$u" != root ] || { echo "worker user is root or unset"; exit 1; }
-          docker top "$c" -eo pid,user,uid,comm > top.txt
-          [ "$(awk 'NR>1' top.txt | wc -l)" -ge 1 ] && awk 'NR>1 && $3 == 0 {exit 1}' top.txt || { echo "no process listed or a process runs as uid 0"; exit 1; }
-      - name: Smoke Q01, Q03, Q04, Q05 (judged against the oracle)
+          echo "evidence worker_container_image=$(docker inspect --format '{{.Image}}' "$c")" | tee -a evidence.txt
+      - name: Smoke Q01, Q03, Q04, Q05 (judged against the oracle), identity and isolation
         run: |
           set -euo pipefail
           P="aicicd01-$GITHUB_RUN_ID"; C=(docker compose -p "$P" -f deploy/isolated-test/compose.yaml)
           D() { "${C[@]}" run --rm driver "$@"; }
+          mkdir -p smoke
           D ready 120
           D deploy
           up=false
@@ -156,31 +165,45 @@ jobs:
             [ "$rc" = 0 ] && [ "${out%%$'\n'*}" = "HTTP 200" ] && { up=true; break; }
             sleep 2
           done
-          [ "$up" = true ]
-          D egress > egress.txt; cat egress.txt
+          [ "$up" = true ] || { echo "worker not ready"; exit 1; }
+          # Q01 final observation: driver stdout only, Compose messages separate; judged with the oracle below
+          D http /health > smoke/q01.txt 2> smoke/q01.stderr || { echo "Q01 observation failed"; exit 1; }
+          # Egress probe in a named driver container, kept until inspected (network membership evidence)
+          "${C[@]}" run -d --name "$P-egress-probe" driver egress > /dev/null
+          docker inspect "$P-egress-probe" > smoke/probe.json
+          probe_rc=$(docker wait "$P-egress-probe")
+          docker logs "$P-egress-probe" > egress.txt 2>&1; cat egress.txt
+          [ "$probe_rc" = 0 ] || { echo "egress probe exited $probe_rc"; exit 1; }
           python3 -I -B ci/egress_check.py egress.txt
-          mkdir -p smoke
+          # Identity and isolation evidence (sanitized by the verdict: identifiers and counts only)
+          ids=$("${C[@]}" ps -aq camunda worker); [ "$(printf '%s\n' "$ids" | grep -c .)" = 2 ]
+          docker inspect $ids > smoke/services.json
+          jq -s '.[0] + .[1]' smoke/services.json smoke/probe.json > smoke/containers.json
+          nets=$(docker network ls -q --filter "label=com.docker.compose.project=$P")
+          docker network inspect $nets > smoke/network.json
+          docker top "$("${C[@]}" ps -q worker)" -eo pid,user,uid,comm > smoke/top.txt
+          docker rm "$P-egress-probe" > /dev/null
+          python3 -I -B ci/deploy_smoke.py isolation smoke "$I3_IMAGE_ID" | tee -a evidence.txt
           for c in "Q03 synth" "Q04 none" "Q05 none"; do
             set -- $c
             { D start "$1" "$2"; D wait "$1" 60; } > "smoke/$(echo "$1" | tr 'A-Z' 'a-z').txt" 2>&1 || true
           done
           D dump > smoke/dump.txt
           "${C[@]}" logs --no-color --timestamps worker > smoke/worker.log
-          python3 -I -B ci/deploy_smoke.py test/equiv/oracle.json test/equiv/compare.py smoke
+          python3 -I -B ci/deploy_smoke.py test/equiv/oracle.json test/equiv/compare.py smoke | tee -a evidence.txt
       - name: Cleanup and teardown verification (fail closed)
         if: always()
         run: |
           set -u -o pipefail
-          P="aicicd01-$GITHUB_RUN_ID"; fail=0
-          docker compose -p "$P" -f deploy/isolated-test/compose.yaml --profile driver down -v --remove-orphans || fail=1
-          for kind in "ps -a" "network ls" "volume ls"; do
-            if out=$(docker $kind -q --filter "label=com.docker.compose.project=$P"); then
-              [ -z "$out" ] || { echo "left over ($kind): $out"; fail=1; }
-            else
-              echo "listing failed: docker $kind"; fail=1
-            fi
-          done
-          exit $fail
+          P="aicicd01-$GITHUB_RUN_ID"; ok=true
+          docker rm -f "$P-egress-probe" > /dev/null 2>&1 || true   # absent in the normal path (removed after inspection)
+          docker compose -p "$P" -f deploy/isolated-test/compose.yaml --profile driver down -v --remove-orphans && down=0 || down=$?
+          lst() { docker $1 -q --filter "label=com.docker.compose.project=$P"; }
+          cnt() { printf '%s' "$1" | grep -c . || true; }
+          lc=$(lst "ps -a") || ok=false; ln=$(lst "network ls") || ok=false; lv=$(lst "volume ls") || ok=false
+          c=$(cnt "$lc"); n=$(cnt "$ln"); v=$(cnt "$lv")
+          printf 'down_exit=%s containers=%s networks=%s volumes=%s listing_ok=%s\n' "$down" "$c" "$n" "$v" "$ok" | tee teardown.txt
+          python3 -I -B ci/deploy_smoke.py teardown teardown.txt
 
   verdict:
     needs: [preflight, deploy]

@@ -8,7 +8,7 @@ pf = importlib.util.module_from_spec(spec); spec.loader.exec_module(pf)
 S = "a" * 40
 GOOD = {"ref": "refs/heads/main", "sha": S, "sha_on_main": True, "actor": "po", "triggering_actor": "po", "po_login": "po",
         "run": {"id": 7, "path": ".github/workflows/carbooking-ci.yml", "event": "push", "head_branch": "main", "head_sha": S,
-                "status": "completed", "conclusion": "success"},
+                "status": "completed", "conclusion": "success", "run_attempt": 1},
         "jobs": [{"name": "gate", "conclusion": "success"}],
         "subjects": {"commit": S, "run_id": "7", "i2": {"sha256": "b" * 64}, "i3": {"archive_sha256": "c" * 64}},
         "artifact_digests": {"i2": "b" * 64, "i3_archive": "c" * 64}, "attestation_verified": True,
@@ -59,6 +59,8 @@ CASES = [("valid preflight", GOOD, 0),
          ("no attestation certificate", mut(["attestations", "i3"], []), 1),
          ("attestation without run binding", mut(["attestations", "i2", 0, "runInvocationURI"], KeyError), 1),
          ("scan time in the future", mut(["scan_epoch"], 3000), 1),
+         ("source run re-run (attempt 2)", mut(["run", "run_attempt"], 2), 1),
+         ("source run attempt missing", mut(["run", "run_attempt"], KeyError), 1),
          ("missing fact", mut(["attestation_verified"], KeyError), 1)]
 
 if __name__ == "__main__":
