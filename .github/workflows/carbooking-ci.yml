@@ -241,7 +241,8 @@ jobs:
           done
           rm -rf raw head
           echo '{"ignore_file_used": false}' > out/gitleaks-head-meta.json
-          cp .gitleaksignore out/gitleaksignore.txt 2>/dev/null || true
+          # The history allowlist is the repository's .gitleaksignore; none in the repository = zero entries
+          if [ -e .gitleaksignore ]; then cp .gitleaksignore out/gitleaksignore.txt; else : > out/gitleaksignore.txt; fi
           jq -c '.[]' out/gitleaks-head.json out/gitleaks-history.json
           [ "$(jq length out/gitleaks-head.json)" = 0 ] && [ "$(jq length out/gitleaks-history.json)" = 0 ]
       - name: Container scan and SBOM (Trivy)
