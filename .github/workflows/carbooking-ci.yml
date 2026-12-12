@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # Reviewed P2 harness manifest (P2-R02). Changing it is a gate change and needs a new harness review.
-  EQUIV_MANIFEST_SHA256: "32019cf507548baa605c6316efefd772ded27f6182a088a0cab636e1a454d0fc"
+  EQUIV_MANIFEST_SHA256: "2d3fb2b1023fa7822e006fce458d4c55c9b98db9a7294875e186313474c7e8c3"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   PYTHONDONTWRITEBYTECODE: "1"
@@ -218,10 +218,20 @@ jobs:
           G="$GITLEAKS_REPO@$GITLEAKS_AMD64"
           mkdir -p head raw && git archive HEAD | tar -x -C head && rm -f head/.gitleaksignore
           docker run --rm --network none -v "$PWD/head:/scan:ro" -v "$PWD/.gitleaks.toml:/cfg.toml:ro" -v "$PWD/raw:/r" "$G" \
-            dir /scan --config /cfg.toml --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/head.json > /dev/null 2>&1
-          docker run --rm --network none -v "$PWD:/repo:ro" -v "$PWD/raw:/r" "$G" \
+            dir /scan --config /cfg.toml --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/head.json \
+            > /dev/null 2> raw/head.log || { echo "::error::gitleaks head scan failed"; exit 1; }
+          docker run --rm --network none -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$PWD:/repo:ro" -v "$PWD/raw:/r" "$G" \
             git /repo --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.gitleaksignore --log-opts="--all" \
-            --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/history.json > /dev/null 2>&1
+            --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/history.json \
+            > /dev/null 2> raw/history.log || { echo "::error::gitleaks history scan failed"; exit 1; }
+          # Coverage: the history scan must have walked every commit reachable from all refs (fail closed)
+          want=$(git rev-list --all --count)
+          got=$(sed -nE 's/.*[^0-9]([0-9]+) commits scanned.*/\1/p' raw/history.log | tail -1)
+          grep -hoE '(WRN|ERR|INF)[^"]{0,160}' raw/head.log raw/history.log | grep -vE 'leaks found: [0-9]+$' | grep -iE 'error|warn|commits scanned|scanned' || true
+          grep -hoE 'leaks found: [0-9]+|no leaks found' raw/head.log raw/history.log || true
+          jq -n --argjson w "$want" --arg g "${got:-}" '{commits_expected: $w, commits_scanned: ($g | tonumber? // null)}' | tee out/gitleaks-history-coverage.json
+          [ "${got:-x}" = "$want" ] || { echo "::error::gitleaks history coverage ${got:-unknown} != $want commits"; exit 1; }
           # Publish only identifying fields; never the matched text
           for f in head history; do
             jq -e 'type == "array"' "raw/$f.json" > /dev/null || { echo "::error::gitleaks $f report missing"; exit 1; }
@@ -249,6 +259,7 @@ jobs:
             --skip-db-update --offline-scan --scanners vuln --pkg-types os,library --format cyclonedx --no-progress > out/sbom.cdx.json
           jq -c '[.Results[]?.Vulnerabilities[]? | {VulnerabilityID, PkgName, Severity, FixedVersion}] | group_by(.Severity) | map({(.[0].Severity): length}) | add' out/trivy-os.json
           jq -c '.VulnerabilityDB' out/trivy-version.json
+          jq -c '.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH") | {VulnerabilityID, PkgName, InstalledVersion, FixedVersion, Status, Severity}' out/trivy-os.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -289,7 +300,7 @@ jobs:
       - name: Candidate technical validation and functional comparison
         if: always()
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           cd work
           python3 -I ../test/equiv/validate_candidate.py validate evidence "$GITHUB_WORKSPACE" ../test/equiv/pins-p2.env \
             ../test/equiv/candidate-closure.txt out; v=$?
@@ -351,7 +362,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           printf '%s' "$NEEDS" > needs.json
           cp reports/equiv/out/subject.json reports/equiv/subject.json 2>/dev/null || true
           find reports -maxdepth 3 -type f | sort | head -80
