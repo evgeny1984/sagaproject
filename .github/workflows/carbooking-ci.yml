@@ -52,7 +52,8 @@ jobs:
             docker run --rm -v "$PWD:/w" -w /w "$SDK_REPO@$SDK_AMD64" sh -c \
               "dotnet restore $APP_DIR/Sp.CarBooking.Api.csproj --use-lock-file && dotnet restore $TEST_DIR/Sp.CarBooking.Api.Tests.csproj --use-lock-file"
             mkdir -p lockfiles && cp --parents "$APP_DIR/packages.lock.json" "$TEST_DIR/packages.lock.json" lockfiles/
-            echo "::error::packages.lock.json missing; generated lock files uploaded for review and commit"
+            for f in "$APP_DIR/packages.lock.json" "$TEST_DIR/packages.lock.json"; do echo "=== $f"; cat "$f"; echo "=== end"; done
+            echo "::error::packages.lock.json missing; generated lock files printed and uploaded for review and commit"
             echo LOCK_BOOTSTRAP=1 >> "$GITHUB_ENV"
           fi
       - if: env.LOCK_BOOTSTRAP == '1'
@@ -293,6 +294,8 @@ jobs:
             --frozen ../test/equiv/reference/observations.json \
             --frozen-sha256 8be4f69933c182a6bae940eea7b57c4c3ce2aace3dcfa0af57cd3f9bbf900991; c=$?
           [ -d evidence ] && python3 -I ../test/equiv/validate_candidate.py closure evidence > out/closure-observed.txt 2>&1 || true
+          echo "=== closure-observed"; cat out/closure-observed.txt 2>/dev/null; echo "=== end"
+          for f in out/technical.json out/verdict.json; do echo "=== $f"; cat "$f" 2>/dev/null; echo "=== end"; done
           jq -n --arg c "$GITHUB_SHA" --arg d "$(jq -r .i3.config_digest ../build/subjects.json)" '{commit: $c, i3_config_digest: $d}' > out/subject.json
           echo "validator=$v comparator=$c"
           [ $v = 0 ] && [ $c = 0 ]

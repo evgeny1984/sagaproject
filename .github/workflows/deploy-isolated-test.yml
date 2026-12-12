@@ -1,0 +1,150 @@
+# AI-CICD-01 isolated test deployment (DG-5, concept v0.2.1 §2.5). Implemented in P2, executed only after the P3 GO.
+# Trusted dispatch: from main, by the PO, with the PO approval of the environment. ENG never dispatches or approves.
+name: deploy-isolated-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "main commit to deploy (full SHA)"
+        required: true
+      build_run_id:
+        description: "carbooking-ci push run on main that built the SHA"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  PO_LOGIN: evgeny1984
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    outputs:
+      i3_config_digest: ${{ steps.facts.outputs.i3_config_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Collect facts
+        id: facts
+        env:
+          SHA: ${{ inputs.sha }}
+          RUN_ID: ${{ inputs.build_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          on_main=false; git merge-base --is-ancestor "$SHA" origin/main && on_main=true
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | {name, conclusion}]' > jobs.json
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n build -D build
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n scan -D scan
+          att=false
+          gh attestation verify build/i3.tar -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/carbooking-ci.yml" \
+            --source-ref refs/heads/main --source-digest "$SHA" && \
+          gh attestation verify build/i2-carbooking-publish.tar.gz -R "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/carbooking-ci.yml" \
+            --source-ref refs/heads/main --source-digest "$SHA" && att=true
+          git show "$SHA:deploy/isolated-test/compose.yaml" | grep -E '^\s+image:' | sed -E 's/^\s+image:\s*//' | jq -R . | jq -s . > images.json
+          jq -n --arg ref "$GITHUB_REF" --arg sha "$SHA" --argjson on_main $on_main --arg actor "$GITHUB_ACTOR" \
+            --arg ta "$GITHUB_TRIGGERING_ACTOR" --arg po "$PO_LOGIN" --slurpfile run run.json --slurpfile jobs jobs.json \
+            --slurpfile subj build/subjects.json --slurpfile images images.json --argjson att $att \
+            --arg i2 "$(sha256sum build/i2-carbooking-publish.tar.gz | awk '{print $1}')" --arg i3 "$(sha256sum build/i3.tar | awk '{print $1}')" \
+            --argjson scan "$(jq .epoch scan/scan-time.json)" --argjson now "$(date -u +%s)" \
+            '{ref: $ref, sha: $sha, sha_on_main: $on_main, actor: $actor, triggering_actor: $ta, po_login: $po,
+              run: ($run[0] | {id, path, event, head_branch, head_sha, status, conclusion}), jobs: $jobs[0], subjects: $subj[0],
+              artifact_digests: {i2: $i2, i3_archive: $i3}, attestation_verified: $att, compose_images: $images[0],
+              scan_epoch: $scan, now: $now, rescan_passed: false}' > facts.json
+          echo "i3_config_digest=$(jq -r .i3.config_digest build/subjects.json)" >> "$GITHUB_OUTPUT"
+      - name: Preflight predicate
+        run: python3 -I -B ci/deploy_preflight.py facts.json
+
+  deploy:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: isolated-test
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.sha }}
+      - name: Acquire
+        id: acquire
+        env:
+          RUN_ID: ${{ inputs.build_run_id }}
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ needs.preflight.outputs.i3_config_digest }}
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n build -D build
+          [ "$(sha256sum build/i3.tar | awk '{print $1}')" = "$(jq -r .i3.archive_sha256 build/subjects.json)" ]
+          docker load -i build/i3.tar
+          [ "$(docker image inspect --format '{{.Id}}' "aicicd01-carbooking:${{ inputs.sha }}")" = "$WANT" ]
+          docker pull docker.io/cibseven/cibseven@sha256:5206ff44bf87df033c8561461f39cf1c1976b95621f496a2d6369e966a1876cd
+      - name: Deploy and verify non-root
+        id: deploy
+        env:
+          I3_IMAGE_ID: ${{ needs.preflight.outputs.i3_config_digest }}
+        run: |
+          set -euo pipefail
+          P="aicicd01-${{ github.run_id }}"
+          docker compose -p "$P" -f deploy/isolated-test/compose.yaml up -d --pull never camunda worker
+          c=$(docker compose -p "$P" -f deploy/isolated-test/compose.yaml ps -q worker)
+          u=$(docker inspect --format '{{.Config.User}}' "$c"); [ -n "$u" ] && [ "$u" != 0 ] && [ "$u" != root ]
+          docker top "$c" -eo pid,user,uid,comm | awk 'NR>1 && $3 == 0 {exit 1}'
+      - name: Smoke Q01, Q03, Q04, Q05
+        id: smoke
+        env:
+          I3_IMAGE_ID: ${{ needs.preflight.outputs.i3_config_digest }}
+        run: |
+          set -euo pipefail
+          P="aicicd01-${{ github.run_id }}"; D="docker compose -p $P -f deploy/isolated-test/compose.yaml run --rm driver"
+          $D ready 120
+          $D deploy
+          for i in $(seq 1 30); do $D http /health | head -1 | grep -qx 'HTTP 200' && break; sleep 2; done
+          $D http /health | head -1 | grep -qx 'HTTP 200'
+          $D egress | tee egress.txt; [ "$(grep -c '^EGRESS_BLOCKED ' egress.txt)" = 4 ]
+          $D start Q03 synth && $D wait Q03 60
+          $D start Q04 none && $D wait Q04 60
+          $D start Q05 none && $D wait Q05 60
+      - name: Cleanup and teardown verification
+        if: always()
+        env:
+          I3_IMAGE_ID: ${{ needs.preflight.outputs.i3_config_digest }}
+        run: |
+          set -uo pipefail
+          P="aicicd01-${{ github.run_id }}"
+          docker compose -p "$P" -f deploy/isolated-test/compose.yaml --profile driver down -v --remove-orphans
+          [ -z "$(docker ps -aq --filter label=com.docker.compose.project=$P)" ] && \
+          [ -z "$(docker network ls -q --filter label=com.docker.compose.project=$P)" ] && \
+          [ -z "$(docker volume ls -q --filter label=com.docker.compose.project=$P)" ]
+
+  verdict:
+    needs: [preflight, deploy]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Deploy record
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          {
+            echo "## AI-CICD-01 isolated test deployment"
+            echo "sha=${{ inputs.sha }} build_run_id=${{ inputs.build_run_id }} run=${{ github.run_id }}"
+            echo "i3=${{ needs.preflight.outputs.i3_config_digest }}"
+            echo "results=$(printf '%s' "$RESULTS" | jq -c 'map_values(.result)')"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$(printf '%s' "$RESULTS" | jq -r '[.[] | .result] | all(. == "success")')" = true ]
