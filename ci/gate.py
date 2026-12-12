@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """AI-CICD-01 fail-closed gate predicate (B5.4; stdlib only; run with python3 -I).
 
-usage: gate.py --needs NEEDS_JSON --reports DIR --policy POLICY_JSON --exceptions EXCEPTIONS_JSON --now EPOCH [--out FILE]
+usage: gate.py --needs NEEDS_JSON --reports DIR --policy POLICY_JSON --exceptions EXCEPTIONS_JSON --now EPOCH
+             --closure CANDIDATE_CLOSURE_TXT [--out FILE]
 
 Passes only if every required job succeeded, every required report exists and parses, every report names the subject
 of subjects.json, the Trivy database is fresh, no blocking finding is left without a valid exception, I1 holds, and
@@ -39,17 +40,33 @@ EXC_FIELDS = ("id", "component", "version", "scanner", "scope", "severity", "rea
               "owner_acceptance", "owner_remediation", "created", "expires", "fix_available", "decision")
 
 
+SCANNERS = ("trivy", "nuget", "codeql")
+STR_FIELDS = tuple(k for k in EXC_FIELDS if k != "fix_available")
+
+
 def valid_exceptions(doc, policy, now):
-    """Every entry must be complete, exact (no wildcard) and unexpired; otherwise the gate fails (B5.3)."""
+    """Every entry must be complete, non-blank, exact, PO-accepted, dated in the past and unexpired (B5.3, P2-PR02)."""
     if not isinstance(doc, dict) or not isinstance(doc.get("exceptions"), list):
         raise GateFail("exceptions: malformed file")
     out = []
     for e in doc["exceptions"]:
         if not isinstance(e, dict) or any(k not in e for k in EXC_FIELDS):
             raise GateFail(f"exceptions: incomplete entry {e!r:.80}")
-        if any(("*" in str(e[k]) or "?" in str(e[k])) for k in ("id", "component", "version", "scope")):
+        if any(not isinstance(e[k], str) or not e[k].strip() for k in STR_FIELDS) or not isinstance(e["fix_available"], bool):
+            raise GateFail(f"exceptions: blank or mistyped field in {e.get('id')!r:.60}")
+        if any(("*" in e[k] or "?" in e[k]) for k in ("id", "component", "version", "scope")):
             raise GateFail(f"exceptions: wildcard in {e['id']}")
+        if e["scanner"] not in SCANNERS or e["severity"] not in policy["block_severities"]:
+            raise GateFail(f"exceptions: {e['id']} has an unknown scanner or a non-blocking severity")
+        allowed_scope = {"trivy": e["scope"] == "I3", "nuget": e["scope"] in policy["expected_projects"],
+                         "codeql": e["scope"] == e["component"]}[e["scanner"]]
+        if not allowed_scope:
+            raise GateFail(f"exceptions: {e['id']} scope is not the exact approved identity")
+        if e["owner_acceptance"] != "PO":
+            raise GateFail(f"exceptions: {e['id']} is not accepted by the PO")
         created, expires = epoch(e["created"], "exceptions"), epoch(e["expires"], "exceptions")
+        if created > now or expires <= created:
+            raise GateFail(f"exceptions: {e['id']} has a future creation date or an invalid lifetime")
         if expires < now:
             raise GateFail(f"exceptions: {e['id']} expired")
         limit = policy["exception_max_days_fix_available"] if e["fix_available"] else policy["exception_max_days_no_fix"]
@@ -59,9 +76,15 @@ def valid_exceptions(doc, policy, now):
     return out
 
 
-def excepted(exc, scanner, vid, component, version):
-    return any(e["scanner"] == scanner and e["id"] == vid and e["component"] == component and e["version"] == version
-               for e in exc)
+def excepted(exc, scanner, vid, component, version, severity, scope, fix=None):
+    """An exception applies only to its exact identity and severity. An observed fix forbids a no-fix exception."""
+    for e in exc:
+        if (e["scanner"], e["id"], e["component"], e["version"], e["severity"], e["scope"]) == \
+                (scanner, vid, component, version, severity, scope):
+            if fix and not e["fix_available"]:
+                raise GateFail(f"exceptions: {vid} is declared without a fix, but a fix ({fix}) is observed")
+            return True
+    return False
 
 
 def check_jobs(needs, policy):
@@ -131,7 +154,7 @@ def check_sca(rep, policy, exc):
                             vid = str(v.get("advisoryurl", "")).rstrip("/").rsplit("/", 1)[-1]
                             item = {"id": vid, "component": pkg.get("id"), "version": pkg.get("resolvedVersion"), "severity": sev}
                             found.append(item)
-                            if sev in policy["block_severities"] and not excepted(exc, "nuget", vid, item["component"], item["version"]):
+                            if sev in policy["block_severities"] and not excepted(exc, "nuget", vid, item["component"], item["version"], sev, proj):
                                 blocking.append(item)
     props = open(os.path.join(rep, "dotnet/audit-props.txt"), encoding="utf-8").read() \
         if os.path.isfile(os.path.join(rep, "dotnet/audit-props.txt")) else ""
@@ -154,8 +177,9 @@ def check_sast(rep, policy, exc):
         raise GateFail("SAST: extraction file lists missing")
     expected = {l.strip() for l in open(exp_p, encoding="utf-8") if l.strip()}
     got = {l.strip() for l in open(got_p, encoding="utf-8") if l.strip()}
-    if not expected or not any(f.startswith("src/Sp.Services/Sp.CarBooking/") for f in expected):
-        raise GateFail("SAST: empty expected extraction")
+    dirs = {os.path.dirname(p) + "/" for p in policy["expected_projects"]}
+    if not expected or any(not any(f.startswith(d) for f in expected) for d in dirs):
+        raise GateFail("SAST: expected extraction misses a project in scope")
     if expected - got:
         raise GateFail(f"SAST: not extracted {sorted(expected - got)[:3]}")
     found, blocking = [], []
@@ -175,7 +199,7 @@ def check_sast(rep, policy, exc):
             item = {"id": res.get("ruleId"), "file": loc, "security_severity": sev}
             found.append(item)
             if sev is not None and sev >= policy["sast_block_min_security_severity"] \
-                    and not excepted(exc, "codeql", str(res.get("ruleId")), loc, "source"):
+                    and not excepted(exc, "codeql", str(res.get("ruleId")), loc, "source", "HIGH" if sev < 9.0 else "CRITICAL", loc):
                 blocking.append(item)
     return found, blocking
 
@@ -192,6 +216,8 @@ def check_secrets(rep, policy):
         if os.path.isfile(ign) else None
     if lines is None or len(lines) > policy["history_allowlist_max_entries"]:
         raise GateFail("secrets: history allowlist missing or above the approved size")
+    if not {l.strip() for l in lines} <= set(policy["approved_history_allowlist"]):
+        raise GateFail("secrets: history allowlist entry is not the approved S1 identity")
     raw = load(os.path.join(rep, "scan/gitleaks-history-raw.json"), "gitleaks-history-raw.json")
     if not isinstance(raw, list):
         raise GateFail("gitleaks-history-raw.json: malformed")
@@ -206,7 +232,7 @@ def check_secrets(rep, policy):
         raise GateFail("secrets: the HEAD scan must not use any exception")
 
 
-def check_container(rep, policy, exc, subj, now):
+def check_container(rep, policy, exc, subj, now, closure):
     ver = load(os.path.join(rep, "scan/trivy-version.json"), "Trivy version")
     db = (ver.get("VulnerabilityDB") or {})
     if not db.get("UpdatedAt"):
@@ -228,6 +254,14 @@ def check_container(rep, policy, exc, subj, now):
     results = doc.get("Results")
     if not isinstance(results, list):
         raise GateFail("Trivy: no results")
+    os_res = [r for r in results if r.get("Class") == "os-pkgs"]
+    if len(os_res) != 1 or not isinstance(os_res[0].get("Packages"), list) or not os_res[0]["Packages"]:
+        raise GateFail("Trivy: no OS package inventory (os-pkgs result with packages)")
+    inventory = {}
+    for pk in os_res[0]["Packages"]:
+        if not pk.get("Name") or not pk.get("Version"):
+            raise GateFail("Trivy: OS package without name or version")
+        inventory[pk["Name"]] = pk["Version"] + (f"-{pk['Release']}" if pk.get("Release") else "")
     found, blocking = [], []
     for r in results:
         for v in r.get("Vulnerabilities") or []:
@@ -235,7 +269,7 @@ def check_container(rep, policy, exc, subj, now):
             item = {"id": v.get("VulnerabilityID"), "component": v.get("PkgName"), "version": v.get("InstalledVersion"),
                     "severity": sev, "fix": v.get("FixedVersion") or None}
             found.append(item)
-            if sev in policy["block_severities"] and not excepted(exc, "trivy", item["id"], item["component"], item["version"]):
+            if sev in policy["block_severities"] and not excepted(exc, "trivy", item["id"], item["component"], item["version"], sev, "I3", item["fix"]):
                 blocking.append(item)
     sbom = load(os.path.join(rep, "scan/sbom.cdx.json"), "SBOM")
     if sbom.get("bomFormat") != "CycloneDX" or not sbom.get("specVersion") or not isinstance(sbom.get("components"), list):
@@ -243,8 +277,20 @@ def check_container(rep, policy, exc, subj, now):
     props = {p.get("name"): p.get("value") for p in ((sbom.get("metadata") or {}).get("component") or {}).get("properties") or []}
     if props.get("aquasecurity:trivy:ImageID") != subj["i3"]["config_digest"]:
         raise GateFail("SBOM: subject differs from the I3 subject")
-    if not any(c.get("name") == "Camunda.Worker" for c in sbom["components"]):
-        raise GateFail("SBOM: NuGet closure missing")
+    deb, nuget = {}, {}
+    for c in sbom["components"]:
+        purl = str(c.get("purl") or "")
+        if purl.startswith("pkg:deb/"):
+            deb[c.get("name")] = re.sub(r"^\d+:", "", str(c.get("version") or ""))
+        elif purl.startswith("pkg:nuget/"):
+            nuget[c.get("name")] = str(c.get("version") or "")
+    if deb != inventory:
+        diff = sorted(set(deb.items()) ^ set(inventory.items()))[:3]
+        raise GateFail(f"SBOM: OS packages differ from the scanned inventory {diff}")
+    for line in closure:
+        name, _, ver = line.partition("/")
+        if nuget.get(name) != ver:
+            raise GateFail(f"SBOM: NuGet closure entry {line} missing or with another version")
     return found, blocking
 
 
@@ -255,7 +301,7 @@ def check_equiv(rep):
             raise GateFail(f"{what}: {v.get('overall', 'missing')}" + (f" ({v['reason']})" if v.get("reason") else ""))
 
 
-def evaluate(needs, rep, policy, exc_doc, now):
+def evaluate(needs, rep, policy, exc_doc, now, closure):
     """Every domain is evaluated (fail closed); the report lists all failures, the first one is the reason."""
     report = {"checks": [], "failures": []}
     def ok(name, **extra):
@@ -291,7 +337,7 @@ def evaluate(needs, rep, policy, exc_doc, now):
     def secrets():
         check_secrets(rep, policy); ok("secrets")
     def container():
-        f, b = check_container(rep, policy, st["exc"], st["subj"], now)
+        f, b = check_container(rep, policy, st["exc"], st["subj"], now, closure)
         if b:
             raise GateFail(f"container: {len(b)} blocking finding(s) {b[:3]}")
         ok("container and SBOM", findings=len(f))
@@ -317,10 +363,14 @@ def main(argv):
     try:
         needs_p, rep, pol_p, exc_p, now = opt("--needs"), opt("--reports"), opt("--policy"), opt("--exceptions"), int(opt("--now"))
         out = opt("--out") if "--out" in a else None
+        closure_p = opt("--closure")
     except (ValueError, IndexError):
         print(__doc__); return 2
     try:
-        report = evaluate(load(needs_p, "needs"), rep, load(pol_p, "policy"), load(exc_p, "exceptions"), now)
+        closure = [l.split(" ", 1)[1] for l in open(closure_p, encoding="utf-8").read().splitlines() if l.startswith("runtime ")]
+        if not closure:
+            raise GateFail("closure: reviewed runtime closure missing")
+        report = evaluate(load(needs_p, "needs"), rep, load(pol_p, "policy"), load(exc_p, "exceptions"), now, closure)
         report["gate"] = "PASS"
     except GateFail as x:
         report = {"gate": "FAIL", "reason": str(x.args[0])}

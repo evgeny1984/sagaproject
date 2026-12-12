@@ -12,6 +12,8 @@ GOOD = {"ref": "refs/heads/main", "sha": S, "sha_on_main": True, "actor": "po", 
         "jobs": [{"name": "gate", "conclusion": "success"}],
         "subjects": {"commit": S, "run_id": "7", "i2": {"sha256": "b" * 64}, "i3": {"archive_sha256": "c" * 64}},
         "artifact_digests": {"i2": "b" * 64, "i3_archive": "c" * 64}, "attestation_verified": True,
+        "attestations": {k: [{"runInvocationURI": "https://github.com/o/r/actions/runs/7/attempts/1", "sourceRepositoryDigest": S,
+                              "sourceRepositoryRef": "refs/heads/main", "buildSignerURI": "x"}] for k in ("i2", "i3")},
         "compose_images": ["docker.io/cibseven/cibseven@sha256:" + "d" * 64, "${I3_IMAGE_ID:?I3_IMAGE_ID is required}"],
         "scan_epoch": 1000, "now": 2000, "rescan_passed": False}
 
@@ -48,6 +50,15 @@ CASES = [("valid preflight", GOOD, 0),
          ("compose image by tag", mut(["compose_images"], ["docker.io/cibseven/cibseven:latest"]), 1),
          ("stale scans without re-run", mut(["now"], 1000 + 25 * 3600), 1),
          ("stale scans re-run", mut(["rescan_passed"], True) if False else dict(mut(["now"], 1000 + 25 * 3600), rescan_passed=True), 0),
+         ("attestation from another run", mut(["attestations", "i3", 0, "runInvocationURI"],
+                                               "https://github.com/o/r/actions/runs/8/attempts/1"), 1),
+         ("attestation run id prefix only", mut(["attestations", "i2", 0, "runInvocationURI"],
+                                                 "https://github.com/o/r/actions/runs/77/attempts/1"), 1),
+         ("attestation for another source digest", mut(["attestations", "i2", 0, "sourceRepositoryDigest"], "f" * 40), 1),
+         ("attestation from another ref", mut(["attestations", "i3", 0, "sourceRepositoryRef"], "refs/heads/x"), 1),
+         ("no attestation certificate", mut(["attestations", "i3"], []), 1),
+         ("attestation without run binding", mut(["attestations", "i2", 0, "runInvocationURI"], KeyError), 1),
+         ("scan time in the future", mut(["scan_epoch"], 3000), 1),
          ("missing fact", mut(["attestation_verified"], KeyError), 1)]
 
 if __name__ == "__main__":

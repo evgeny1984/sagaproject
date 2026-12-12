@@ -17,7 +17,7 @@ concurrency:
 
 env:
   # Reviewed P2 harness manifest (P2-R02). Changing it is a gate change and needs a new harness review.
-  EQUIV_MANIFEST_SHA256: "11f393200d7883f61205435685040cff2e2a74f9e1fdfa10589125465a9bb739"
+  EQUIV_MANIFEST_SHA256: "25a291d9e3bf421300b362e56d4929cfde19d13770ffa4fbbe1b6571082ac385"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   PYTHONDONTWRITEBYTECODE: "1"
@@ -132,9 +132,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: SDK pin scoped to CarBooking (P2-PR01)
+        run: |
+          set -euo pipefail
+          # The only global.json lives in the CarBooking tree; it is placed at the workspace root for this job only,
+          # so that every dotnet command of this job (app and test project) resolves the pinned SDK.
+          [ "$(git ls-files | awk -F/ '$NF == "global.json"')" = "src/Sp.Services/Sp.CarBooking/global.json" ]
+          cp src/Sp.Services/Sp.CarBooking/global.json global.json
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          global-json-file: global.json
+          global-json-file: src/Sp.Services/Sp.CarBooking/global.json
+      - name: SDK selection
+        run: |
+          set -euo pipefail
+          want=$(jq -r .sdk.version src/Sp.Services/Sp.CarBooking/global.json)
+          [ "$(dotnet --version)" = "$want" ] && (cd "$TEST_DIR" && [ "$(dotnet --version)" = "$want" ]) && echo "SDK $want"
       - name: NuGet audit configuration
         run: |
           set -euo pipefail
@@ -170,7 +182,8 @@ jobs:
           set -euo pipefail
           db="${RUNNER_TEMP}/codeql_databases/csharp"
           unzip -Z1 "$db/src.zip" | sed -E "s|^.*${GITHUB_WORKSPACE#/}/||" | grep '\.cs$' | sort -u > out/codeql-files.txt
-          git ls-files 'src/Sp.Services/Sp.CarBooking/**/*.cs' 'test/Sp.CarBooking.Api.Tests/**/*.cs' | sort > out/expected-files.txt
+          # every tracked C# file of the projects in scope, at any depth (P2-PR02: no pathspec semantics)
+          git ls-files | grep -E '^(src/Sp\.Services/Sp\.CarBooking|test/Sp\.CarBooking\.Api\.Tests)/.*\.cs$' | sort > out/expected-files.txt
           ls out/codeql; wc -l out/codeql-files.txt out/expected-files.txt
           if [ -f out/codeql/csharp.sarif ]; then :; else f=$(ls out/codeql/*.sarif | head -1); cp "$f" out/codeql/csharp.sarif; fi
       - name: SCA (NuGet vulnerability listing)
@@ -265,11 +278,14 @@ jobs:
           docker run --rm -v "$PWD/trivy-cache:/root/.cache/trivy" "$T" version --format json > out/trivy-version.json
           date -u +%s | jq -R '{epoch: tonumber}' > out/scan-time.json
           docker run --rm -v "$PWD/trivy-cache:/root/.cache/trivy" -v "$PWD/build:/in:ro" "$T" image --input /in/i3.tar \
-            --skip-db-update --offline-scan --scanners vuln --pkg-types os --format json --no-progress > out/trivy-os.json
+            --skip-db-update --offline-scan --scanners vuln --pkg-types os --list-all-pkgs --format json --no-progress > out/trivy-os.json
           docker run --rm -v "$PWD/trivy-cache:/root/.cache/trivy" -v "$PWD/build:/in:ro" "$T" image --input /in/i3.tar \
             --skip-db-update --offline-scan --scanners vuln --pkg-types os,library --format cyclonedx --no-progress > out/sbom.cdx.json
           jq -c '[.Results[]?.Vulnerabilities[]? | {VulnerabilityID, PkgName, Severity, FixedVersion}] | group_by(.Severity) | map({(.[0].Severity): length}) | add' out/trivy-os.json
           jq -c '.VulnerabilityDB' out/trivy-version.json
+          echo "OS inventory: $(jq '[.Results[] | select(.Class == "os-pkgs") | .Packages[]?] | length' out/trivy-os.json) packages;" \
+            "SBOM: $(jq '[.components[] | select((.purl // "") | startswith("pkg:deb/"))] | length' out/sbom.cdx.json) deb," \
+            "$(jq -c '[.components[] | select((.purl // "") | startswith("pkg:nuget/")) | "\(.name)/\(.version)"]' out/sbom.cdx.json)"
           jq -c '.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH") | {VulnerabilityID, PkgName, InstalledVersion, FixedVersion, Status, Severity}' out/trivy-os.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -351,9 +367,15 @@ jobs:
           fetch-depth: 0
       - name: NC-01 predicate truth table (E-OFF)
         run: python3 -I -B ci/tests/test_gate.py
+      - name: SDK pin scope (E-OFF, P2-PR01)
+        if: always()
+        run: python3 -I -B ci/tests/test_sdk_scope.py
       - name: Deploy preflight negative controls (E-OFF)
         if: always()
         run: python3 -I -B ci/tests/test_deploy_preflight.py
+      - name: Deploy smoke verdict controls (E-OFF, P2-PR04)
+        if: always()
+        run: python3 -I -B ci/tests/test_deploy_smoke.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: always()
         continue-on-error: true
@@ -388,7 +410,8 @@ jobs:
           cp reports/equiv/out/subject.json reports/equiv/subject.json 2>/dev/null || true
           find reports -maxdepth 3 -type f | sort | head -80
           python3 -I ci/gate.py --needs needs.json --reports reports --policy ci/gate-policy.json \
-            --exceptions ci/vuln-exceptions.json --now "$(date -u +%s)" --out gate-report.json; rc=$?
+            --exceptions ci/vuln-exceptions.json --now "$(date -u +%s)" --closure test/equiv/candidate-closure.txt \
+            --out gate-report.json; rc=$?
           {
             echo "## AI-CICD-01 gate: $(jq -r .gate gate-report.json)"
             jq -r '(.failures // []) | map("- " + .) | .[]' gate-report.json

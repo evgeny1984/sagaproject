@@ -38,25 +38,32 @@ def base():
         "dotnet/audit-props.txt": "NuGetAudit=true NuGetAuditMode=all\nNuGetAudit=true NuGetAuditMode=all\n",
         "dotnet/codeql/csharp.sarif": {"runs": [{"tool": {"driver": {"rules": [{"id": "cs/x", "properties": {"security-severity": "6.9"}}]}},
                                                 "invocations": [{"executionSuccessful": True}], "results": []}]},
-        "dotnet/expected-files.txt": "src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/Program.cs\n",
-        "dotnet/codeql-files.txt": "src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/Program.cs\n",
+        "dotnet/expected-files.txt": "src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/Program.cs\ntest/Sp.CarBooking.Api.Tests/TaskHandlerTests.cs\n",
+        "dotnet/codeql-files.txt": "src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/Program.cs\ntest/Sp.CarBooking.Api.Tests/TaskHandlerTests.cs\n",
         "scan/gitleaks-head.json": [], "scan/gitleaks-history.json": [],
         "scan/gitleaks-head-meta.json": {"ignore_file_used": False},
-        "scan/gitleaksignore.txt": "# comment\n0000000000000000000000000000000000000000:path:rule:1\n",
-        "scan/gitleaks-history-raw.json": [{"RuleID": "rule", "Fingerprint": "0000000000000000000000000000000000000000:path:rule:1"}],
+        "scan/gitleaksignore.txt": "# comment\n" + POLICY["approved_history_allowlist"][0] + "\n",
+        "scan/gitleaks-history-raw.json": [{"RuleID": "aicicd01-kubeconfig-token", "Fingerprint": POLICY["approved_history_allowlist"][0]}],
         "scan/trivy-version.json": {"VulnerabilityDB": {"UpdatedAt": iso(NOW - 3600)}},
         "scan/scan-time.json": {"epoch": NOW - 60},
-        "scan/trivy-os.json": {"Metadata": {"ImageID": I3, "OS": {"Family": "ubuntu", "Name": "24.04"}}, "Results": [{"Vulnerabilities": []}]},
+        "scan/trivy-os.json": {"Metadata": {"ImageID": I3, "OS": {"Family": "ubuntu", "Name": "24.04"}}, "Results": [
+            {"Class": "os-pkgs", "Packages": [{"Name": "libx", "Version": "1.0"}, {"Name": "libc6", "Version": "2.39", "Release": "0ubuntu8.13"}],
+             "Vulnerabilities": []}]},
         "scan/sbom.cdx.json": {"bomFormat": "CycloneDX", "specVersion": "1.6", "metadata": {"component": {"properties": [
-            {"name": "aquasecurity:trivy:ImageID", "value": I3}]}}, "components": [{"name": "Camunda.Worker"}]},
+            {"name": "aquasecurity:trivy:ImageID", "value": I3}]}}, "components": [
+            {"name": "Camunda.Worker", "version": "0.16.0", "purl": "pkg:nuget/Camunda.Worker@0.16.0"},
+            {"name": "Sp.CarBooking.Api", "version": "1.0.0", "purl": "pkg:nuget/Sp.CarBooking.Api@1.0.0"},
+            {"name": "libx", "version": "1.0", "purl": "pkg:deb/ubuntu/libx@1.0?arch=amd64"},
+            {"name": "libc6", "version": "2.39-0ubuntu8.13", "purl": "pkg:deb/ubuntu/libc6@2.39-0ubuntu8.13?arch=amd64"}]},
         "equiv/out/verdict.json": {"overall": "PASS"},
         "equiv/out/technical.json": {"overall": "PASS"},
         "exceptions.json": {"exceptions": []},
+        "closure.txt": "# reviewed\nrestore Camunda.Worker/0.16.0\nruntime Camunda.Worker/0.16.0\nruntime Sp.CarBooking.Api/1.0.0\ntarget net10.0\n",
     }
 
 
 def exc(**kw):
-    e = {"id": "CVE-2099-0001", "component": "libx", "version": "1.0", "scanner": "trivy", "scope": "Sp.CarBooking.Api",
+    e = {"id": "CVE-2099-0001", "component": "libx", "version": "1.0", "scanner": "trivy", "scope": "I3",
          "severity": "CRITICAL", "reason": "synthetic", "compensating_control": "synthetic", "owner_acceptance": "PO",
          "owner_remediation": "ENG", "created": iso(NOW - DAY), "expires": iso(NOW + 5 * DAY), "fix_available": False,
          "decision": "https://example.invalid/decision"}
@@ -78,7 +85,7 @@ def run(files):
             with open(p, "w", encoding="utf-8") as f:
                 f.write(v if isinstance(v, str) else json.dumps(v))
         args = ["gate.py", "--needs", f"{d}/needs.json", "--reports", d, "--policy", os.path.join(HERE, "..", "gate-policy.json"),
-                "--exceptions", f"{d}/exceptions.json", "--now", str(NOW)]
+                "--exceptions", f"{d}/exceptions.json", "--now", str(NOW), "--closure", f"{d}/closure.txt"]
         import io, contextlib
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -132,6 +139,27 @@ CASES += [
     ("expired exception", lambda f: f["exceptions.json"]["exceptions"].append(exc(expires=iso(NOW - 1))), False),
     ("wildcard exception", lambda f: f["exceptions.json"]["exceptions"].append(exc(component="lib*")), False),
     ("exception above 14 days with fix", lambda f: f["exceptions.json"]["exceptions"].append(exc(fix_available=True, expires=iso(NOW + 20 * DAY))), False),
+    # P2-PR02 targeted controls
+    ("exception with blank reason", lambda f: f["exceptions.json"]["exceptions"].append(exc(reason="  ")), False),
+    ("exception created in the future", lambda f: f["exceptions.json"]["exceptions"].append(exc(created=iso(NOW + DAY))), False),
+    ("exception with a wrong scope", lambda f: f["exceptions.json"]["exceptions"].append(exc(scope="Sp.CarBooking.Api")), False),
+    ("exception not accepted by the PO", lambda f: f["exceptions.json"]["exceptions"].append(exc(owner_acceptance="ENG")), False),
+    ("exception for a non-blocking severity", lambda f: f["exceptions.json"]["exceptions"].append(exc(severity="MEDIUM")), False),
+    ("Critical with an exception of another severity", lambda f: (f["scan/trivy-os.json"]["Results"][0].__setitem__("Vulnerabilities", [vuln("CRITICAL")]),
+        f["exceptions.json"]["exceptions"].append(exc(severity="HIGH"))), False),
+    ("no-fix exception while a fix is observed", lambda f: (f["scan/trivy-os.json"]["Results"][0].__setitem__("Vulnerabilities", [vuln("CRITICAL", fix="1.1")]),
+        f["exceptions.json"]["exceptions"].append(exc())), False),
+    ("Trivy results without an OS inventory", setp("scan/trivy-os.json", "Results", []), False),
+    ("Trivy OS result without packages", lambda f: f["scan/trivy-os.json"]["Results"][0].__setitem__("Packages", []), False),
+    ("SBOM OS packages differ from the inventory", lambda f: f["scan/sbom.cdx.json"]["components"].pop(2), False),
+    ("SBOM OS package version differs", lambda f: f["scan/sbom.cdx.json"]["components"][3].__setitem__("version", "2.39-0ubuntu8.12"), False),
+    ("SBOM with only the Camunda.Worker name", lambda f: f["scan/sbom.cdx.json"].__setitem__("components", [{"name": "Camunda.Worker"}]), False),
+    ("SBOM NuGet closure version differs", lambda f: f["scan/sbom.cdx.json"]["components"][0].__setitem__("version", "0.12.0"), False),
+    ("SBOM epoch-prefixed deb version accepted", lambda f: f["scan/sbom.cdx.json"]["components"][2].__setitem__("version", "1:1.0"), True),
+    ("history allowlist entry other than the approved S1", lambda f: (f.__setitem__("scan/gitleaksignore.txt", "1:p:x:2\n"),
+        f.__setitem__("scan/gitleaks-history-raw.json", [{"RuleID": "x", "Fingerprint": "1:p:x:2"}])), False),
+    ("SAST expected list misses the test project", lambda f: f.__setitem__("dotnet/expected-files.txt",
+        "src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/Program.cs\n"), False),
     ("incomplete exception", lambda f: f["exceptions.json"]["exceptions"].append({"id": "CVE-2099-0001"}), False),
     ("Medium container finding reported only", lambda f: f["scan/trivy-os.json"]["Results"][0].__setitem__("Vulnerabilities", [vuln("MEDIUM")]), True),
     ("High in SCA", lambda f: f["dotnet/sca-0.json"]["projects"][0].__setitem__("frameworks", [{"framework": "net10.0",

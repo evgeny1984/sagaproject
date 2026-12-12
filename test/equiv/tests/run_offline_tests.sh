@@ -10,7 +10,7 @@ pass=0; fail=0
 expect() { # <name> <expected rc class: ok|fail> <cmd...>
   n="$1"; e="$2"; shift 2
   "$@" >"$T/out.txt" 2>&1; rc=$?
-  if { [ "$e" = ok ] && [ $rc = 0 ]; } || { [ "$e" = fail ] && [ $rc != 0 ]; }; then pass=$((pass+1)); echo "ok   $n (rc $rc)"
+  if { [ "$e" = ok ] && [ $rc = 0 ]; } || { [ "$e" = fail ] && [ $rc != 0 ] && [ $rc != 3 ]; }; then pass=$((pass+1)); echo "ok   $n (rc $rc)"
   else fail=$((fail+1)); echo "FAIL $n (rc $rc)"; sed 's/^/     /' "$T/out.txt" | tail -5; fi
 }
 remanifest() { ( cd "$1" && find . -type f ! -name MANIFEST-P2.sha256 | sed 's|^\./||' | sort | while read -r f; do sha256sum "$f"; done >MANIFEST-P2.sha256 ); }
@@ -82,20 +82,30 @@ def log(reason, status=None):
     l.append("2026-12-12T13:28:20.2Z       Failed locking of external tasks. Reason: " + reason)
     return "\n".join(l * 2)
 case = sys.argv[2]
+S = "2026-12-12T13:28:21.0Z       "
 w2 = {"refused": log("Connection refused (localhost:8080)"),
       "self404": log(c.WORKER_SELF_404, "404"),
-      "self404_with_200": log(c.WORKER_SELF_404, "404") + "\n2026-12-12T13:28:21.0Z       Received HTTP response headers after 2.0ms - 200",
-      "other": log("Name or service not known (camunda:8080)")}[case]
+      "self404_with_200": log(c.WORKER_SELF_404, "404") + "\n" + S + "Received HTTP response headers after 2.0ms - 200",
+      "other": log("Name or service not known (camunda:8080)"),
+      # P2-PR03 consistency controls
+      "self404_failures_gt_responses": log(c.WORKER_SELF_404, "404").rsplit("\n", 3)[0] + "\n" + S + "Failed locking of external tasks. Reason: "
+          + c.WORKER_SELF_404 + "\n" + S + "Failed locking of external tasks. Reason: " + c.WORKER_SELF_404,
+      "self404_unparsed_marker": log(c.WORKER_SELF_404, "404") + "\n" + S + "Received HTTP response headers after ??ms - 404",
+      "self404_outstanding_fetch": log(c.WORKER_SELF_404, "404") + "\n" + S + "Sending HTTP request POST " + U}[case]
 try:
     _, refused, self404, reached = c.dev_connectivity(w2)
-except c.Incomplete:
-    sys.exit(1)
-sys.exit(0 if not reached and refused + self404 == 2 else 1)
+except c.Incomplete as x:
+    print("INCOMPLETE:", x); sys.exit(1)
+# accepted: must be negative connectivity with both failures counted; anything else is a harness defect (exit 3, never 1)
+sys.exit(0 if not reached and refused + self404 == 2 else 3)
 PY
 expect "NC-H6 refusals accepted" ok python3 -I -B "$T/h6.py" "$H/compare.py" refused
 expect "NC-H6 self-404 with only 404 responses accepted" ok python3 -I -B "$T/h6.py" "$H/compare.py" self404
 expect "NC-H6 self-404 with a 200 response rejected" fail python3 -I -B "$T/h6.py" "$H/compare.py" self404_with_200
 expect "NC-H6 other failure reason rejected" fail python3 -I -B "$T/h6.py" "$H/compare.py" other
+expect "NC-H6 more self-404 failures than 404 responses rejected" fail python3 -I -B "$T/h6.py" "$H/compare.py" self404_failures_gt_responses
+expect "NC-H6 unparsed response marker rejected" fail python3 -I -B "$T/h6.py" "$H/compare.py" self404_unparsed_marker
+expect "NC-H6 one fetch outstanding at shutdown accepted" ok python3 -I -B "$T/h6.py" "$H/compare.py" self404_outstanding_fetch
 
 echo "harness offline controls: $pass passed, $fail failed"
 [ $fail = 0 ]

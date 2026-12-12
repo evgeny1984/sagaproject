@@ -9,7 +9,7 @@ deploy/isolated-test/**
 **/Dockerfile
 **/.dockerignore
 .dockerignore
-global.json
+**/global.json
 nuget.config
 **/Directory.Build.*
 **/Directory.Packages.props

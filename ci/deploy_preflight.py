@@ -29,9 +29,16 @@ def checks(f):
     yield "I2 digest matches subjects", a["i2"] == s["i2"]["sha256"]
     yield "I3 archive digest matches subjects", a["i3_archive"] == s["i3"]["archive_sha256"]
     yield "attestation verified", f["attestation_verified"] is True
+    run_uri = re.compile(r"^https://github\.com/[^/]+/[^/]+/actions/runs/" + re.escape(str(r["id"])) + r"/attempts/[0-9]+$")
+    for k in ("i2", "i3"):
+        certs = f["attestations"][k]
+        yield f"{k} attestation bound to this sha and run", bool(certs) and all(
+            c["sourceRepositoryDigest"] == sha and c["sourceRepositoryRef"] == "refs/heads/main"
+            and bool(run_uri.match(c["runInvocationURI"])) for c in certs)
     imgs = f["compose_images"]
     yield "compose images by digest only", bool(imgs) and all(
         re.match(r"^[^@\s]+@sha256:[0-9a-f]{64}$", i) or i == "${I3_IMAGE_ID:?I3_IMAGE_ID is required}" for i in imgs)
+    yield "scan time not in the future", f["scan_epoch"] <= f["now"]
     yield "scans fresh or re-run", (f["now"] - f["scan_epoch"]) <= 24 * 3600 or f["rescan_passed"] is True
 
 

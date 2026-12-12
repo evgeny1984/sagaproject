@@ -367,8 +367,15 @@ def dev_connectivity(w2):
     need(fail_reasons and refused + self404 == len(fail_reasons)
          and w2.count(WORKER_FETCH_FAILURE_ANY) == len(fail_reasons),
          "Q09b: Development worker fetch failures are not all connection refusals or self-404s of localhost:8080")
-    need(self404 == 0 or (responses and all(c == "404" for c in responses)),
-         "Q09b: a self-404 is claimed but the worker received fetch responses other than 404")
+    if self404:
+        # P2-PR03: consistent accounting. Every response marker parses; every response is 404 and has exactly one
+        # library failure; each fetch has a response or a refusal, except at most one fetch outstanding at shutdown.
+        need(w2.count("Received HTTP response headers") == len(responses),
+             "Q09b: unparsed HTTP response marker in the Development worker log")
+        need(all(c == "404" for c in responses), "Q09b: a self-404 is claimed but a fetch response other than 404 was received")
+        need(len(responses) == self404, "Q09b: number of 404 responses differs from the number of self-404 failures")
+        need(len(fetch_urls) - len(responses) - refused in (0, 1),
+             "Q09b: fetch attempts are not accounted for by responses and refusals")
     dev_reached = any(c.startswith("2") for c in responses) if self404 else "Received HTTP response" in w2
     return fetch_urls, refused, self404, dev_reached
 

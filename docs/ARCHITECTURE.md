@@ -2,7 +2,7 @@
 
 ## Application
 
-`Sp.CarBooking.Api` is a Camunda 7 external-task worker (topics `book-car`, `cancel-car`) on .NET 10 (`net10.0`, SDK pinned by `global.json`) using `Camunda.Worker` 0.16.0. It runs on the generic host, listens on port 8080 as a non-root user (`APP_UID`) and exposes `/health`.
+`Sp.CarBooking.Api` is a Camunda 7 external-task worker (topics `book-car`, `cancel-car`) on .NET 10 (`net10.0`, SDK pinned by `src/Sp.Services/Sp.CarBooking/global.json`, scoped to the CarBooking tree so other services keep their own SDK selection) using `Camunda.Worker` 0.16.0. It runs on the generic host, listens on port 8080 as a non-root user (`APP_UID`) and exposes `/health`.
 
 Container: multi-stage `Dockerfile`, SDK and ASP.NET runtime base images pinned by amd64 digest, restore in locked mode (`packages.lock.json`), deterministic publish.
 
@@ -30,4 +30,4 @@ All actions are pinned by commit SHA and all tool images by digest. Workflow per
 
 ## Isolated test deployment
 
-`deploy/isolated-test/compose.yaml` runs engine + worker on an internal network with a read-only, capability-dropped worker. The workflow is manual (`workflow_dispatch`), guarded by `ci/deploy_preflight.py` and the `isolated-test` environment. Running it needs PO authorization.
+`deploy/isolated-test/compose.yaml` runs engine + worker on an internal network with a read-only, capability-dropped worker. The workflow is manual (`workflow_dispatch`), guarded by `ci/deploy_preflight.py` (run, SHA, artifact digest and attestation binding) and the `isolated-test` environment; after approval the deploy job re-checks the approved archive digest, SHA, run id and scan freshness, and `ci/deploy_smoke.py` judges Q03-Q05 against the oracle. Running it needs PO authorization.

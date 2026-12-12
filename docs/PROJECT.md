@@ -23,5 +23,5 @@
 | Gate predicate and policy | `ci/gate.py`, `ci/gate-policy.json`, `ci/tests/test_gate.py` |
 | Equivalence harness (FULL + EQUIV) | `test/equiv/` (manifest `MANIFEST-P2.sha256`) |
 | Unit tests | `test/Sp.CarBooking.Api.Tests/` |
-| Isolated test deployment (needs PO GO) | `deploy/isolated-test/`, `.github/workflows/deploy-isolated-test.yml` |
+| Isolated test deployment (needs PO GO) | `deploy/isolated-test/`, `.github/workflows/deploy-isolated-test.yml`, `ci/deploy_preflight.py`, `ci/deploy_smoke.py` |
 | Architecture | `docs/ARCHITECTURE.md` |
