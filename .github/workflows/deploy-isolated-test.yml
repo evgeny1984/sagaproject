@@ -125,8 +125,8 @@ jobs:
           # Source run R must still be the approved first attempt (P3-ARCH-06, precision 2)
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
             --jq '[.run_attempt, .status, .conclusion, .event, .head_branch, .head_sha] | @tsv' > source-run.tsv
-          [ "$(cat source-run.tsv)" = "$(printf '1\tcompleted\tsuccess\tpush\tmain\t%s' "$SHA")" ] \
-            || { echo "source run $RUN_ID is no longer the approved first attempt: $(cat source-run.tsv)"; exit 1; }
+          want=$(printf '1\tcompleted\tsuccess\tpush\tmain\t%s' "$SHA")
+          [ "$(cat source-run.tsv)" = "$want" ] || { echo "source run $RUN_ID is no longer the approved first attempt: $(cat source-run.tsv)"; exit 1; }
           gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n build -D build
           gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n scan -D scan
           [ "$(sha256sum build/i3.tar | awk '{print $1}')" = "$APPROVED_I3_ARCHIVE" ]
@@ -161,7 +161,7 @@ jobs:
           D deploy
           up=false
           for i in $(seq 1 30); do
-            set +e; out=$(D http /health 2>&1); rc=$?; set -e
+            set +e; out=$(D http /health 2>/dev/null); rc=$?; set -e   # driver stdout only (Compose messages go to stderr)
             [ "$rc" = 0 ] && [ "${out%%$'\n'*}" = "HTTP 200" ] && { up=true; break; }
             sleep 2
           done

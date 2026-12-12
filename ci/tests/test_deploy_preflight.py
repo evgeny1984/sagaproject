@@ -63,10 +63,58 @@ CASES = [("valid preflight", GOOD, 0),
          ("source run attempt missing", mut(["run", "run_attempt"], KeyError), 1),
          ("missing fact", mut(["attestation_verified"], KeyError), 1)]
 
+# ---------- MP1-PR03: deploy workflow shell syntax and the post-approval source-run re-read ----------
+import shutil, subprocess
+WF = os.path.join(HERE, "..", "..", ".github", "workflows", "deploy-isolated-test.yml")
+_fc = importlib.util.spec_from_file_location("fc", os.path.join(HERE, "test_workflow_failclosed.py"))
+fc = importlib.util.module_from_spec(_fc); _fc.loader.exec_module(fc)
+
+
+def bash_n(script):
+    return subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True).returncode
+
+
+def acquire_prefix():
+    """The Acquire step up to and including the source-run identity guard."""
+    for _, script in fc.run_blocks(open(WF, encoding="utf-8").read()):
+        if "source-run.tsv" in script:
+            lines = script.splitlines()
+            k = max(i for i, l in enumerate(lines) if "source-run.tsv" in l)
+            return "\n".join(lines[:k + 1])
+    raise SystemExit("acquire step not found")
+
+
+def source_check(tsv):
+    d = tempfile.mkdtemp()
+    stub = os.path.join(d, "gh")
+    open(stub, "w").write("#!/bin/bash\nprintf '%s\\n' \"$STUB_TSV\"\n")
+    os.chmod(stub, 0o755)
+    env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], SHA=S, RUN_ID="7", GITHUB_REPOSITORY="o/r", STUB_TSV=tsv)
+    r = subprocess.run(["bash", "-e", "-c", acquire_prefix() + "\necho PROCEEDS"], cwd=d, env=env, text=True, capture_output=True)
+    shutil.rmtree(d, ignore_errors=True)
+    return "PROCEEDS" in r.stdout
+
+
+T = lambda *f: "\t".join(f)
+SHELL = [("every deploy workflow run block passes bash -n",
+          lambda: all(bash_n(b) == 0 for _, b in fc.run_blocks(open(WF, encoding="utf-8").read()))),
+         ("NC: an operator split across lines without continuation fails bash -n",
+          lambda: bash_n('[ a = a ] \n  || { echo x; exit 1; }\n') != 0),
+         ("approved source run proceeds", lambda: source_check(T("1", "completed", "success", "push", "main", S))),
+         ("source run re-run (attempt 2) stops", lambda: not source_check(T("2", "completed", "success", "push", "main", S))),
+         ("source run not successful stops", lambda: not source_check(T("1", "completed", "failure", "push", "main", S))),
+         ("source run of another SHA stops", lambda: not source_check(T("1", "completed", "success", "push", "main", "b" * 40))),
+         ("source run of a pull_request stops", lambda: not source_check(T("1", "completed", "success", "pull_request", "main", S))),
+         ("empty source-run answer stops", lambda: not source_check(""))]
+
 if __name__ == "__main__":
     ok = 0
     for n, f, want in CASES:
         got = run(f); good = got == want; ok += good
         print(("ok   " if good else "FAIL ") + f"{n} (rc {got})")
-    print(f"deploy preflight E-OFF: {ok}/{len(CASES)} cases as expected")
-    sys.exit(0 if ok == len(CASES) else 1)
+    for n, check in SHELL:
+        good = bool(check()); ok += good
+        print(("ok   " if good else "FAIL ") + n)
+    total = len(CASES) + len(SHELL)
+    print(f"deploy preflight E-OFF: {ok}/{total} cases as expected")
+    sys.exit(0 if ok == total else 1)
