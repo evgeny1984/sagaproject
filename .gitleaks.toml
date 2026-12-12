@@ -1,0 +1,13 @@
+# AI-CICD-01 secret scanning (Gitleaks v8.30.1). Default rules plus one custom rule for the synthetic
+# negative-control marker (NC-03). Exceptions: only the single historical fingerprint in .gitleaksignore,
+# applied to the history scan; the HEAD scan runs without any exception.
+title = "AI-CICD-01 gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aicicd01-nc-marker"
+description = "AI-CICD-01 synthetic negative-control marker"
+regex = '''AICICD01-NC-[0-9a-f]{32}'''
+keywords = ["aicicd01-nc-"]

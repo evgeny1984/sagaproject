@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AI-CICD-01 P1 synthetic qualification fixture. No business data. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  id="Definitions_AICICD01_P1"
+                  targetNamespace="urn:aicicd01:p1:fixture">
+  <bpmn:error id="Error_BookingFailed" name="BookingFailed" errorCode="BookingFailed" />
+  <bpmn:process id="aicicd01_car_booking_fixture" name="AI-CICD-01 car booking fixture"
+                isExecutable="true" camunda:historyTimeToLive="1">
+    <bpmn:startEvent id="Start_Booking">
+      <bpmn:outgoing>Flow_ToBookCar</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="Task_BookCar" name="Book car" camunda:type="external" camunda:topic="book-car">
+      <bpmn:incoming>Flow_ToBookCar</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToEndBooked</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:boundaryEvent id="Boundary_BookingFailed" attachedToRef="Task_BookCar" cancelActivity="true">
+      <bpmn:outgoing>Flow_ToCancelCar</bpmn:outgoing>
+      <bpmn:errorEventDefinition errorRef="Error_BookingFailed"
+                                 camunda:errorCodeVariable="errCode"
+                                 camunda:errorMessageVariable="errMsg" />
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="Task_CancelCar" name="Cancel car" camunda:type="external" camunda:topic="cancel-car">
+      <bpmn:incoming>Flow_ToCancelCar</bpmn:incoming>
+      <bpmn:outgoing>Flow_ToEndCancelled</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="End_Booked">
+      <bpmn:incoming>Flow_ToEndBooked</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="End_Cancelled">
+      <bpmn:incoming>Flow_ToEndCancelled</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_ToBookCar" sourceRef="Start_Booking" targetRef="Task_BookCar" />
+    <bpmn:sequenceFlow id="Flow_ToEndBooked" sourceRef="Task_BookCar" targetRef="End_Booked" />
+    <bpmn:sequenceFlow id="Flow_ToCancelCar" sourceRef="Boundary_BookingFailed" targetRef="Task_CancelCar" />
+    <bpmn:sequenceFlow id="Flow_ToEndCancelled" sourceRef="Task_CancelCar" targetRef="End_Cancelled" />
+  </bpmn:process>
+</bpmn:definitions>

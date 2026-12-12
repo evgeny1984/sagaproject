@@ -28,8 +28,8 @@ spec:
         imagePullPolicy: Always
         name: container-0
         ports:
-        - containerPort: 80
-          name: 80tcp
+        - containerPort: 8080
+          name: 8080tcp
           protocol: TCP
         resources: {}
         terminationMessagePath: /dev/termination-log

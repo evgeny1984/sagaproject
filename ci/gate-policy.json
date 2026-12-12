@@ -1,0 +1,15 @@
+{
+  "comment": "AI-CICD-01 local gate policy (DG-4). Editing this file is a gate change.",
+  "required_jobs": ["build", "dotnet", "scan", "equiv"],
+  "block_severities": ["CRITICAL", "HIGH"],
+  "sast_block_min_security_severity": 7.0,
+  "sast_report_min_security_severity": 4.0,
+  "trivy_db_max_age_hours": 24,
+  "exception_max_days_fix_available": 14,
+  "exception_max_days_no_fix": 30,
+  "history_allowlist_max_entries": 1,
+  "expected_projects": [
+    "src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api/Sp.CarBooking.Api.csproj",
+    "test/Sp.CarBooking.Api.Tests/Sp.CarBooking.Api.Tests.csproj"
+  ]
+}

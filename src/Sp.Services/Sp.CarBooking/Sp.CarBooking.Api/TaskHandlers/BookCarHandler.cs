@@ -1,4 +1,5 @@
 using Camunda.Worker;
+using Camunda.Worker.Variables;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -17,18 +18,31 @@ namespace Sp.CarBooking.Api.TaskHandlers
                 return new BpmnErrorResult("BookingFailed", "Car type not provided");
             }
 
-            var carType = carTypeVariable.Value;
+            var carType = ValueOf(carTypeVariable);
 
             await Task.Delay(1000);
 
             return new CompleteResult
             {
-                Variables = new Dictionary<string, Variable>
+                Variables = new Dictionary<string, VariableBase>
                 {
-                    ["CAR-MESSAGE"] = Variable.String($"Reserving car now: {carType}!")
+                    ["CAR-MESSAGE"] = new StringVariable($"Reserving car now: {carType}!")
                 }
             };
-           
         }
+
+        // Camunda.Worker 0.16 exposes typed variables. The message keeps the 0.12 rendering of the untyped value
+        // (P1 reference Q03/Q06): strings as is, numbers and booleans via string interpolation, null as empty.
+        internal static object ValueOf(VariableBase variable) => variable switch
+        {
+            StringVariable v => v.Value,
+            IntegerVariable v => v.Value,
+            LongVariable v => v.Value,
+            ShortVariable v => v.Value,
+            DoubleVariable v => v.Value,
+            BooleanVariable v => v.Value,
+            NullVariable => null,
+            _ => variable.ToString()
+        };
     }
 }
