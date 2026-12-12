@@ -376,6 +376,11 @@ jobs:
       - name: Deploy smoke verdict controls (E-OFF, P2-PR04)
         if: always()
         run: python3 -I -B ci/tests/test_deploy_smoke.py
+      - name: Egress verdict and workflow fail-closed controls (E-OFF, P2-PR04a)
+        if: always()
+        run: |
+          python3 -I -B ci/tests/test_egress_check.py
+          python3 -I -B ci/tests/test_workflow_failclosed.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: always()
         continue-on-error: true

@@ -45,7 +45,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]] || { echo "malformed dispatch inputs"; exit 1; }
           on_main=false; git merge-base --is-ancestor "$SHA" origin/main && on_main=true
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | {name, conclusion}]' > jobs.json
@@ -105,8 +105,8 @@ jobs:
       - name: Approved identity well-formed
         run: |
           set -euo pipefail
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]]
-          [[ "$APPROVED_I3_ARCHIVE" =~ ^[0-9a-f]{64}$ ]] && [[ "$I3_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$RUN_ID" =~ ^[0-9]{1,20}$ ]] || { echo "malformed approved identity"; exit 1; }
+          [[ "$APPROVED_I3_ARCHIVE" =~ ^[0-9a-f]{64}$ ]] && [[ "$I3_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "malformed approved digests"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -140,9 +140,9 @@ jobs:
           docker compose -p "$P" -f deploy/isolated-test/compose.yaml up -d --pull never camunda worker
           c=$(docker compose -p "$P" -f deploy/isolated-test/compose.yaml ps -q worker); [ -n "$c" ]
           [ "$(docker inspect --format '{{.Image}}' "$c")" = "$I3_IMAGE_ID" ]
-          u=$(docker inspect --format '{{.Config.User}}' "$c"); [ -n "$u" ] && [ "$u" != 0 ] && [ "$u" != root ]
+          u=$(docker inspect --format '{{.Config.User}}' "$c"); [ -n "$u" ] && [ "$u" != 0 ] && [ "$u" != root ] || { echo "worker user is root or unset"; exit 1; }
           docker top "$c" -eo pid,user,uid,comm > top.txt
-          [ "$(awk 'NR>1' top.txt | wc -l)" -ge 1 ] && awk 'NR>1 && $3 == 0 {exit 1}' top.txt
+          [ "$(awk 'NR>1' top.txt | wc -l)" -ge 1 ] && awk 'NR>1 && $3 == 0 {exit 1}' top.txt || { echo "no process listed or a process runs as uid 0"; exit 1; }
       - name: Smoke Q01, Q03, Q04, Q05 (judged against the oracle)
         run: |
           set -euo pipefail
@@ -158,7 +158,7 @@ jobs:
           done
           [ "$up" = true ]
           D egress > egress.txt; cat egress.txt
-          [ "$(grep -c '^EGRESS_BLOCKED ' egress.txt)" = 4 ] && grep -qx EGRESS_DONE egress.txt && ! grep -q EGRESS_OPEN egress.txt
+          python3 -I -B ci/egress_check.py egress.txt
           mkdir -p smoke
           for c in "Q03 synth" "Q04 none" "Q05 none"; do
             set -- $c
