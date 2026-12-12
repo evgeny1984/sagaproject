@@ -86,7 +86,7 @@ jobs:
           BUILDX_METADATA_PROVENANCE: max
         run: |
           set -euo pipefail
-          docker buildx build --platform linux/amd64 --target final --provenance=mode=max --sbom=false \
+          docker buildx build --platform linux/amd64 --target final --provenance=false --sbom=false \
             --metadata-file build-final.meta.json \
             --output "type=docker,dest=i3.tar,name=aicicd01-carbooking:${GITHUB_SHA}" -f "ctx/$APP_DIR/Dockerfile" ctx
           docker buildx build --platform linux/amd64 --target assets-out --output type=local,dest=assets -f "ctx/$APP_DIR/Dockerfile" ctx
@@ -325,6 +325,8 @@ jobs:
           fetch-depth: 0
       - name: NC-01 predicate truth table (E-OFF)
         run: python3 -I -B ci/tests/test_gate.py
+      - name: Deploy preflight negative controls (E-OFF)
+        run: python3 -I -B ci/tests/test_deploy_preflight.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
