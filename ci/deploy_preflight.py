@@ -21,6 +21,7 @@ def checks(f):
     yield "run event is push to main", r["event"] == "push" and r["head_branch"] == "main"
     yield "run built this sha", r["head_sha"] == sha
     yield "run concluded success", r["status"] == "completed" and r["conclusion"] == "success"
+    yield "run is the first attempt (never re-run)", r["run_attempt"] == 1
     gates = [j for j in f["jobs"] if j["name"] == "gate"]
     yield "gate job succeeded", len(gates) == 1 and gates[0]["conclusion"] == "success"
     s = f["subjects"]
