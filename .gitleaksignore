@@ -1,0 +1,3 @@
+# AI-CICD-01 S1 (issue #1): historical kubeconfig bearer token added in 2b35ac8, removed from HEAD in P2 (no history
+# rewrite). The cluster no longer exists; the value is never used, copied or validity-tested. History scan only.
+2b35ac8e8ac2d8125f4a5a46c34be1d7e20c6e41:deployment/k8s/base/cluster-kubeconfigs/local-kube.config:aicicd01-kubeconfig-token:23

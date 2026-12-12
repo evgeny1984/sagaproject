@@ -1,4 +1,5 @@
 using Camunda.Worker;
+using Camunda.Worker.Variables;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -17,9 +18,9 @@ namespace Sp.CarBooking.Api.TaskHandlers
 
             var result = new CompleteResult();
 
-            result.Variables = new Dictionary<string, Variable>
+            result.Variables = new Dictionary<string, VariableBase>
             {
-                ["CANCEL-CAR-MESSAGE"] = Variable.String($"Cancelling car now.")
+                ["CANCEL-CAR-MESSAGE"] = new StringVariable($"Cancelling car now.")
             };
 
             return result;

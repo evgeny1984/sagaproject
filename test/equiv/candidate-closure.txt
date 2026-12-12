@@ -1,0 +1,5 @@
+# AI-CICD-01 P2 reviewed candidate dependency closure (T5), from the first E-LIVE observation (run 48978533776).
+restore Camunda.Worker/0.16.0
+runtime Camunda.Worker/0.16.0
+runtime Sp.CarBooking.Api/1.0.0
+target net10.0

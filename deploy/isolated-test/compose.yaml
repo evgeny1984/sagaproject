@@ -1,0 +1,51 @@
+# AI-CICD-01 isolated test deployment (DG-5, concept v0.2.1 §2.5). Executed only by deploy-isolated-test.yml after
+# a separate P3 GO and the PO environment approval. Images by digest only; the worker image is the verified I3
+# (image ID passed as I3_IMAGE_ID by the deploy job after docker load). No published ports, no secrets, no egress.
+name: aicicd01-isolated-test
+
+services:
+  camunda:
+    image: docker.io/cibseven/cibseven@sha256:5206ff44bf87df033c8561461f39cf1c1976b95621f496a2d6369e966a1876cd
+    pull_policy: never
+    networks:
+      isolated:
+        aliases: [camunda]
+    labels: [aicicd01.deploy=isolated-test]
+
+  worker:
+    image: ${I3_IMAGE_ID:?I3_IMAGE_ID is required}
+    pull_policy: never
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Release
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1.0
+    mem_limit: 512m
+    depends_on: [camunda]
+    networks:
+      isolated:
+        aliases: [worker]
+    labels: [aicicd01.deploy=isolated-test]
+
+  driver:
+    # Smoke driver (byte-identical P1 driver) in the engine image; run on demand only
+    image: docker.io/cibseven/cibseven@sha256:5206ff44bf87df033c8561461f39cf1c1976b95621f496a2d6369e966a1876cd
+    pull_policy: never
+    profiles: [driver]
+    entrypoint: [/bin/bash, /driver/driver.sh]
+    environment:
+      - WORKER=http://worker:8080
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ../../test/equiv/driver:/driver:ro
+      - ../../test/equiv/fixture:/fixture:ro
+    networks: [isolated]
+    labels: [aicicd01.deploy=isolated-test]
+
+networks:
+  isolated:
+    internal: true
+    labels: [aicicd01.deploy=isolated-test]

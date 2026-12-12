@@ -1,0 +1,44 @@
+{
+  "schema": "aicicd01-p1-oracle/1",
+  "subject": {"repo": "evgeny1984/sagaproject", "commit": "d0fc78787fd9445a375876b8da97634d58ac4476", "service": "Sp.CarBooking.Api"},
+  "process_key": "aicicd01_car_booking_fixture",
+  "paths": {
+    "booked":    ["Start_Booking", "Task_BookCar", "End_Booked"],
+    "cancelled": ["Start_Booking", "Task_BookCar", "Boundary_BookingFailed", "Task_CancelCar", "End_Cancelled"]
+  },
+  "cases": {
+    "Q01": {"kind": "oracle", "D1": {"status": 200, "body": "Healthy"}},
+    "Q02": {"kind": "oracle", "D2": {"/": 404, "/api/camunda": 404}},
+    "Q03": {"kind": "oracle", "input": "synth",
+            "D3": "complete", "D6": "booked",
+            "D4": {"CAR-MESSAGE": {"type": "String", "value": "Reserving car now: SYNTH-COMPACT!"}},
+            "absent": ["CANCEL-CAR-MESSAGE", "errCode"],
+            "min_duration_ms": {"Task_BookCar": 1000}},
+    "Q04": {"kind": "oracle", "input": "none",
+            "D3": "bpmnError", "D6": "cancelled",
+            "D5a": {"errCode": {"type": "String", "value": "BookingFailed"}},
+            "D5b": "record",
+            "absent": ["CAR-MESSAGE"]},
+    "Q05": {"kind": "oracle", "input": "none",
+            "D3": "bpmnError", "D6": "cancelled",
+            "D4": {"CANCEL-CAR-MESSAGE": {"type": "String", "value": "Cancelling car now."}},
+            "worker_stdout_contains": "Cancelling car now..."},
+    "Q06": {"kind": "characterization", "inputs": ["int42", "null", "empty", "unicode", "long10k"],
+            "record": ["start_http_status", "D3", "D4", "D6", "incidents"]},
+    "Q07": {"kind": "characterization", "scenarios": ["S7a", "S7b"],
+            "record": ["alive_at_T120", "exit_code", "recovered_within_60s", "pre_outage_completed"]},
+    "Q08": {"kind": "oracle", "repetitions": 3, "instances": 30, "timeout_s": 180,
+            "finished": 30, "success_logs_per_task": 1, "failure_logs": 0, "locked_after": 0,
+            "max_handler_overlap_le": 3},
+    "Q09a": {"kind": "oracle", "environment": "Release", "engine_alias": "camunda", "requires": "Q03"},
+    "Q09b": {"kind": "oracle", "environment": "Development", "hold_s": 30,
+             "instance_finished": false, "external_task_locked": false, "worker_log_entries": 0,
+             "worker_running": true, "health": 200}
+  },
+  "dimensions_recorded_not_compared": {
+    "D10": "listening port (reference image default ASPNETCORE_URLS= -> localhost:5000, unreachable; reference run binds http://+:80 at container start (H1-09); candidate 8080 by DG-3)",
+    "D11": "process user (reference expected root; candidate non-root by DG-3)"
+  },
+  "excluded_volatile": ["instance, task and execution IDs", "timestamps", "latency (reported only)"],
+  "verdict_rules": "concept v0.2.1 section 2.2: equal deviation of both arms from the oracle is FAIL; infrastructure, readiness, timeout or Docker errors are INCOMPLETE; reference != oracle needs an owner decision before freezing"
+}

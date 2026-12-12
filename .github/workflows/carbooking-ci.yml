@@ -1,0 +1,475 @@
+# AI-CICD-01 P2: Secure CI for Sp.CarBooking.Api (FULL + EQUIV). Fail-closed aggregate gate.
+# Actions are pinned to full commit SHAs; images are pinned by digest (test/equiv/pins-p2.env).
+name: carbooking-ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: carbooking-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Reviewed P2 harness manifest (P2-R02). Changing it is a gate change and needs a new harness review.
+  EQUIV_MANIFEST_SHA256: "4d0a897fdd7dc0527a819390fd93ae22c7fbe796860722b3d7d69ba5f4d88ea2"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  APP_DIR: src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api
+  TEST_DIR: test/Sp.CarBooking.Api.Tests
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verified build context and pins
+        run: |
+          set -euo pipefail
+          . test/equiv/pins-p2.env
+          grep -qx "ARG SDK_IMAGE=$SDK_REPO:$SDK_TAG@$SDK_AMD64" "$APP_DIR/Dockerfile"
+          grep -qx "ARG RUNTIME_IMAGE=$RUNTIME_REPO:$RUNTIME_TAG@$RUNTIME_AMD64" "$APP_DIR/Dockerfile"
+          mkdir ctx && git archive HEAD src/Sp.Services/Sp.CarBooking/ | tar -x -C ctx
+          ! find ctx ! -type f ! -type d | grep -q .
+          find ctx -type f | sed 's|^ctx/||' | sort > ctx-files.txt
+          cat ctx-files.txt
+      - name: Lock files present (bootstrap otherwise)
+        run: |
+          set -euo pipefail
+          missing=0
+          for d in "$APP_DIR" "$TEST_DIR"; do [ -s "$d/packages.lock.json" ] || missing=1; done
+          if [ $missing = 1 ]; then
+            . test/equiv/pins-p2.env
+            docker run --rm -v "$PWD:/w" -w /w "$SDK_REPO@$SDK_AMD64" sh -c \
+              "dotnet restore $APP_DIR/Sp.CarBooking.Api.csproj --use-lock-file && dotnet restore $TEST_DIR/Sp.CarBooking.Api.Tests.csproj --use-lock-file"
+            mkdir -p lockfiles && cp --parents "$APP_DIR/packages.lock.json" "$TEST_DIR/packages.lock.json" lockfiles/
+            for f in "$APP_DIR/packages.lock.json" "$TEST_DIR/packages.lock.json"; do echo "=== $f"; cat "$f"; echo "=== end"; done
+            echo "::error::packages.lock.json missing; generated lock files printed and uploaded for review and commit"
+            echo LOCK_BOOTSTRAP=1 >> "$GITHUB_ENV"
+          fi
+      - if: env.LOCK_BOOTSTRAP == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lockfiles
+          path: lockfiles/
+      - if: env.LOCK_BOOTSTRAP == '1'
+        run: exit 1
+      - name: Builder (docker-container, pinned BuildKit)
+        run: |
+          set -euo pipefail
+          . test/equiv/pins-p2.env
+          docker buildx create --name aicicd01 --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --use
+          docker buildx inspect --bootstrap | sed -n '1,8p'
+      - name: I1 determinism (two clean builds of the same SHA)
+        run: |
+          set -euo pipefail
+          for i in 1 2; do
+            docker buildx build --no-cache --platform linux/amd64 --target publish-out --output "type=local,dest=pub$i" \
+              -f "ctx/$APP_DIR/Dockerfile" ctx
+          done
+          h1=$(sha256sum pub1/Sp.CarBooking.Api.dll | awk '{print $1}'); h2=$(sha256sum pub2/Sp.CarBooking.Api.dll | awk '{print $1}')
+          (cd pub1 && find . -type f | sort) > files1.txt; (cd pub2 && find . -type f | sort) > files2.txt
+          same=false; cmp -s files1.txt files2.txt && same=true
+          printf '{"dll_sha256": ["%s", "%s"], "file_list_equal": %s}\n' "$h1" "$h2" "$same" > i1.json
+          cat i1.json
+      - name: Candidate image I3 and closure
+        env:
+          BUILDX_METADATA_PROVENANCE: max
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 --target final --provenance=false --sbom=false \
+            --metadata-file build-final.meta.json \
+            --output "type=docker,dest=i3.tar,name=aicicd01-carbooking:${GITHUB_SHA}" -f "ctx/$APP_DIR/Dockerfile" ctx
+          docker buildx build --platform linux/amd64 --target assets-out --output type=local,dest=assets -f "ctx/$APP_DIR/Dockerfile" ctx
+          cp assets/project.assets.json project.assets.json
+          cp pub2/Sp.CarBooking.Api.deps.json cand-deps.json
+          jq '{"containerimage.config.digest", "containerimage.digest"}' build-final.meta.json
+      - name: I2 publish archive and subjects
+        run: |
+          set -euo pipefail
+          ct=$(git log -1 --format=%ct HEAD)
+          tar --sort=name --mtime="@$ct" --owner=0 --group=0 --numeric-owner -C pub2 -cf - . | gzip -n > i2-carbooking-publish.tar.gz
+          cfg=$(jq -er '.["containerimage.config.digest"]' build-final.meta.json)
+          jq -n --arg c "$GITHUB_SHA" --arg r "$GITHUB_RUN_ID" --arg i2 "$(sha256sum i2-carbooking-publish.tar.gz | awk '{print $1}')" \
+            --arg a "$(sha256sum i3.tar | awk '{print $1}')" --arg d "$cfg" \
+            '{commit: $c, run_id: $r, i2: {file: "i2-carbooking-publish.tar.gz", sha256: $i2}, i3: {archive: "i3.tar", archive_sha256: $a, config_digest: $d}}' \
+            > subjects.json
+          cat subjects.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-meta
+          path: |
+            subjects.json
+            i1.json
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: |
+            subjects.json
+            i1.json
+            i3.tar
+            i2-carbooking-publish.tar.gz
+            build-final.meta.json
+            project.assets.json
+            cand-deps.json
+            ctx-files.txt
+          retention-days: 30
+
+  dotnet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: SDK pin scoped to CarBooking (P2-PR01)
+        run: |
+          set -euo pipefail
+          # The only global.json lives in the CarBooking tree; it is placed at the workspace root for this job only,
+          # so that every dotnet command of this job (app and test project) resolves the pinned SDK.
+          [ "$(git ls-files | awk -F/ '$NF == "global.json"')" = "src/Sp.Services/Sp.CarBooking/global.json" ]
+          cp src/Sp.Services/Sp.CarBooking/global.json global.json
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: src/Sp.Services/Sp.CarBooking/global.json
+      - name: SDK selection
+        run: |
+          set -euo pipefail
+          want=$(jq -r .sdk.version src/Sp.Services/Sp.CarBooking/global.json)
+          [ "$(dotnet --version)" = "$want" ] && (cd "$TEST_DIR" && [ "$(dotnet --version)" = "$want" ]) && echo "SDK $want"
+      - name: NuGet audit configuration
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for p in "$APP_DIR/Sp.CarBooking.Api.csproj" "$TEST_DIR/Sp.CarBooking.Api.Tests.csproj"; do
+            a=$(dotnet msbuild "$p" -getProperty:NuGetAudit); m=$(dotnet msbuild "$p" -getProperty:NuGetAuditMode)
+            echo "NuGetAudit=$a NuGetAuditMode=$m $p" | tee -a out/audit-props.txt
+          done
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: csharp
+          build-mode: manual
+          queries: security-extended
+      - name: Restore (locked, audited) and build
+        run: |
+          set -euo pipefail
+          for f in "$APP_DIR/packages.lock.json" "$TEST_DIR/packages.lock.json"; do
+            test -s "$f" || { echo "::error::committed lock file missing: $f"; exit 1; }
+          done
+          dotnet restore "$TEST_DIR/Sp.CarBooking.Api.Tests.csproj" --locked-mode
+          dotnet build "$TEST_DIR/Sp.CarBooking.Api.Tests.csproj" -c Release --no-restore
+      - name: Unit tests
+        run: dotnet test "$TEST_DIR/Sp.CarBooking.Api.Tests.csproj" -c Release --no-build --logger "trx;LogFileName=tests.trx" --results-directory out
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: always()
+        with:
+          upload: never
+          output: out/codeql
+          category: carbooking
+      - name: SAST extraction file lists
+        if: always()
+        run: |
+          set -euo pipefail
+          db="${RUNNER_TEMP}/codeql_databases/csharp"
+          unzip -Z1 "$db/src.zip" | sed -E "s|^.*${GITHUB_WORKSPACE#/}/||" | grep '\.cs$' | sort -u > out/codeql-files.txt
+          # every tracked C# file of the projects in scope, at any depth (P2-PR02: no pathspec semantics)
+          git ls-files | grep -E '^(src/Sp\.Services/Sp\.CarBooking|test/Sp\.CarBooking\.Api\.Tests)/.*\.cs$' | sort > out/expected-files.txt
+          ls out/codeql; wc -l out/codeql-files.txt out/expected-files.txt
+          if [ -f out/codeql/csharp.sarif ]; then :; else f=$(ls out/codeql/*.sarif | head -1); cp "$f" out/codeql/csharp.sarif; fi
+      - name: SCA (NuGet vulnerability listing)
+        if: always()
+        run: |
+          set -euo pipefail
+          n=0
+          for p in "$APP_DIR/Sp.CarBooking.Api.csproj" "$TEST_DIR/Sp.CarBooking.Api.Tests.csproj"; do
+            dotnet list "$p" package --vulnerable --include-transitive --format json --output-version 1 > "out/sca-$n.json"
+            dotnet list "$p" package --include-transitive --format json --output-version 1 > "out/sca-all-$n.json"
+            jq -e '.projects | length >= 1' "out/sca-$n.json" "out/sca-all-$n.json" >/dev/null
+            n=$((n+1))
+          done
+          jq -n --arg c "$GITHUB_SHA" '{commit: $c}' > out/subject.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dotnet
+          path: out/
+          retention-days: 30
+
+  scan:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: build
+      - name: Verify subjects before use
+        run: |
+          set -euo pipefail
+          [ "$(jq -r .commit build/subjects.json)" = "$GITHUB_SHA" ]
+          [ "$(sha256sum build/i3.tar | awk '{print $1}')" = "$(jq -r .i3.archive_sha256 build/subjects.json)" ]
+          mkdir -p out
+          jq -n --arg c "$GITHUB_SHA" --arg d "$(jq -r .i3.config_digest build/subjects.json)" '{commit: $c, i3_config_digest: $d}' > out/subject.json
+      - name: Secrets (HEAD tree without exceptions, history of the tested commit with the approved allowlist)
+        run: |
+          set -uo pipefail
+          . test/equiv/pins-p2.env
+          G="$GITLEAKS_REPO@$GITLEAKS_AMD64"
+          mkdir -p head raw && git archive HEAD | tar -x -C head && rm -f head/.gitleaksignore
+          docker run --rm --network none -v "$PWD/head:/scan:ro" -v "$PWD/.gitleaks.toml:/cfg.toml:ro" -v "$PWD/raw:/r" "$G" \
+            dir /scan --config /cfg.toml --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/head.json \
+            > /dev/null 2> raw/head.log || { echo "::error::gitleaks head scan failed"; exit 1; }
+          docker run --rm --network none -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$PWD:/repo:ro" -v "$PWD/raw:/r" "$G" \
+            git /repo --config /repo/.gitleaks.toml --gitleaks-ignore-path /repo/.gitleaksignore --log-opts="--full-history HEAD" \
+            --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/history.json \
+            > /dev/null 2> raw/history.log || { echo "::error::gitleaks history scan failed"; exit 1; }
+          # Allowlist exercise: the same history scan without any allowlist must find exactly the allowlisted entries
+          docker run --rm --network none -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$PWD:/repo:ro" -v /dev/null:/repo/.gitleaksignore:ro -v "$PWD/raw:/r" "$G" \
+            git /repo --config /repo/.gitleaks.toml --gitleaks-ignore-path /dev/null --log-opts="--full-history HEAD" \
+            --no-banner --redact=100 --exit-code 0 --report-format json --report-path /r/history-raw.json \
+            > /dev/null 2> raw/history-raw.log || { echo "::error::gitleaks raw history scan failed"; exit 1; }
+          # Coverage: the history scan must have walked every commit of the tested history (fail closed)
+          # Scope: the history of the tested commit (what would be merged), not other branches of the repository.
+          # gitleaks reads patches; merge commits carry none (the merge tree itself is covered by the HEAD scan)
+          want=$(git rev-list --no-merges --count HEAD)
+          got=$(sed -nE 's/.*[^0-9]([0-9]+) commits scanned.*/\1/p' raw/history.log | tail -1)
+          grep -hoE '(WRN|ERR|INF)[^"]{0,160}' raw/head.log raw/history.log | grep -vE 'leaks found: [0-9]+$' | grep -iE 'error|warn|commits scanned|scanned' || true
+          grep -hoE 'leaks found: [0-9]+|no leaks found' raw/head.log raw/history.log || true
+          jq -n --argjson w "$want" --arg g "${got:-}" '{commits_expected: $w, commits_scanned: ($g | tonumber? // null)}' | tee out/gitleaks-history-coverage.json
+          [ "${got:-x}" = "$want" ] || { echo "::error::gitleaks history coverage ${got:-unknown} != $want commits"; exit 1; }
+          # Publish only identifying fields; never the matched text
+          for f in head history history-raw; do
+            jq -e 'type == "array"' "raw/$f.json" > /dev/null || { echo "::error::gitleaks $f report missing"; exit 1; }
+            jq '[.[] | {RuleID, File, Commit, StartLine, Fingerprint}]' "raw/$f.json" > "out/gitleaks-$f.json"
+          done
+          rm -rf raw head
+          echo '{"ignore_file_used": false}' > out/gitleaks-head-meta.json
+          # The history allowlist is the repository's .gitleaksignore; none in the repository = zero entries
+          if [ -e .gitleaksignore ]; then cp .gitleaksignore out/gitleaksignore.txt; else : > out/gitleaksignore.txt; fi
+          jq -c '.[]' out/gitleaks-head.json out/gitleaks-history.json
+          echo "allowlist exercise (history without allowlist):"; jq -c '.[] | {RuleID, Fingerprint}' out/gitleaks-history-raw.json
+          [ "$(jq length out/gitleaks-head.json)" = 0 ] && [ "$(jq length out/gitleaks-history.json)" = 0 ]
+      - name: Container scan and SBOM (Trivy)
+        if: always()
+        run: |
+          set -euo pipefail
+          . test/equiv/pins-p2.env
+          T="$TRIVY_REPO@$TRIVY_AMD64"
+          [ ! -e .trivyignore ] || touch out/trivyignore-present
+          mkdir -p trivy-cache
+          docker run --rm -v "$PWD/trivy-cache:/root/.cache/trivy" "$T" image --download-db-only --no-progress
+          docker run --rm -v "$PWD/trivy-cache:/root/.cache/trivy" "$T" version --format json > out/trivy-version.json
+          date -u +%s | jq -R '{epoch: tonumber}' > out/scan-time.json
+          docker run --rm -v "$PWD/trivy-cache:/root/.cache/trivy" -v "$PWD/build:/in:ro" "$T" image --input /in/i3.tar \
+            --skip-db-update --offline-scan --scanners vuln --pkg-types os --list-all-pkgs --format json --no-progress > out/trivy-os.json
+          docker run --rm -v "$PWD/trivy-cache:/root/.cache/trivy" -v "$PWD/build:/in:ro" "$T" image --input /in/i3.tar \
+            --skip-db-update --offline-scan --scanners vuln --pkg-types os,library --format cyclonedx --no-progress > out/sbom.cdx.json
+          jq -c '[.Results[]?.Vulnerabilities[]? | {VulnerabilityID, PkgName, Severity, FixedVersion}] | group_by(.Severity) | map({(.[0].Severity): length}) | add' out/trivy-os.json
+          jq -c '.VulnerabilityDB' out/trivy-version.json
+          echo "OS inventory: $(jq '[.Results[] | select(.Class == "os-pkgs") | .Packages[]?] | length' out/trivy-os.json) packages;" \
+            "SBOM: $(jq '[.components[] | select((.purl // "") | startswith("pkg:deb/"))] | length' out/sbom.cdx.json) deb," \
+            "$(jq -c '[.components[] | select((.purl // "") | startswith("pkg:nuget/")) | "\(.name)/\(.version)"]' out/sbom.cdx.json)"
+          jq -c '.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH") | {VulnerabilityID, PkgName, InstalledVersion, FixedVersion, Status, Severity}' out/trivy-os.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: scan
+          path: out/
+          retention-days: 30
+
+  equiv:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Harness binding (P2-R02) and offline controls (NC-H1..NC-H5)
+        run: |
+          set -euo pipefail
+          base=""; [ "$GITHUB_EVENT_NAME" = pull_request ] && base="${{ github.event.pull_request.base.sha }}"
+          test/equiv/verify-harness.sh $base
+          test/equiv/tests/run_offline_tests.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: build
+      - name: Candidate arm (phase A, phase B, evidence scan, manifest)
+        env:
+          H1_SUMS_SHA256: ${{ env.EQUIV_MANIFEST_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p work && cd work
+          ../test/equiv/run-candidate.sh phase-a ../build/i3.tar ../build/subjects.json "$GITHUB_WORKSPACE"
+          cp ../build/build-final.meta.json ../build/project.assets.json ../build/cand-deps.json evidence/
+          ../test/equiv/run-candidate.sh phase-b
+          ../test/equiv/run-candidate.sh scan
+          ../test/equiv/run-candidate.sh manifest
+      - name: Candidate technical validation and functional comparison
+        if: always()
+        run: |
+          set +e -uo pipefail
+          cd work
+          python3 -I ../test/equiv/validate_candidate.py validate evidence "$GITHUB_WORKSPACE" ../test/equiv/pins-p2.env \
+            ../test/equiv/candidate-closure.txt out; v=$?
+          python3 -I ../test/equiv/compare.py --manifest "$EQUIV_MANIFEST_SHA256" ../test/equiv/oracle.json evidence out \
+            --frozen ../test/equiv/reference/observations.json \
+            --frozen-sha256 8be4f69933c182a6bae940eea7b57c4c3ce2aace3dcfa0af57cd3f9bbf900991; c=$?
+          [ -d evidence ] && python3 -I ../test/equiv/validate_candidate.py closure evidence > out/closure-observed.txt 2>&1 || true
+          echo "=== closure-observed"; cat out/closure-observed.txt 2>/dev/null; echo "=== end"
+          for f in out/technical.json out/verdict.json; do echo "=== $f"; cat "$f" 2>/dev/null; echo "=== end"; done
+          jq -n --arg c "$GITHUB_SHA" --arg d "$(jq -r .i3.config_digest ../build/subjects.json)" '{commit: $c, i3_config_digest: $d}' > out/subject.json
+          echo "=== w2 fetch-failure lines (Q09b diagnostics)"
+          grep -h -A2 "Failed locking of external tasks" evidence/log-*-w2.log 2>/dev/null | sed -E 's/^[0-9T:.Z-]+ //; s/[0-9a-f]{8}-[0-9a-f-]{27}/<uuid>/g' | sort | uniq -c | sort -rn | head -12
+          grep -hoE "Received HTTP response headers after [0-9.]+ms - [0-9]{3}" evidence/log-*-w2.log 2>/dev/null | sed -E 's/after [0-9.]+ms/after <t>ms/' | sort | uniq -c
+          echo "=== end"
+          echo "validator=$v comparator=$c"
+          [ $v = 0 ] && [ $c = 0 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: equiv
+          path: |
+            work/evidence/
+            work/out/
+            work/scan-report/
+            work/manifest-hash.txt
+          retention-days: 30
+
+  gate:
+    needs: [build, dotnet, scan, equiv]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: NC-01 predicate truth table (E-OFF)
+        run: python3 -I -B ci/tests/test_gate.py
+      - name: SDK pin scope (E-OFF, P2-PR01)
+        if: always()
+        run: python3 -I -B ci/tests/test_sdk_scope.py
+      - name: Deploy preflight negative controls (E-OFF)
+        if: always()
+        run: python3 -I -B ci/tests/test_deploy_preflight.py
+      - name: Deploy smoke verdict controls (E-OFF, P2-PR04)
+        if: always()
+        run: python3 -I -B ci/tests/test_deploy_smoke.py
+      - name: Egress verdict and workflow fail-closed controls (E-OFF, P2-PR04a)
+        if: always()
+        run: |
+          python3 -I -B ci/tests/test_egress_check.py
+          python3 -I -B ci/tests/test_workflow_failclosed.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: build-meta
+          path: reports/build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: dotnet
+          path: reports/dotnet
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: scan
+          path: reports/scan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        continue-on-error: true
+        with:
+          name: equiv
+          path: reports/equiv
+      - name: Gate predicate
+        if: always()
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set +e -uo pipefail
+          printf '%s' "$NEEDS" > needs.json
+          cp reports/equiv/out/subject.json reports/equiv/subject.json 2>/dev/null || true
+          find reports -maxdepth 3 -type f | sort | head -80
+          python3 -I ci/gate.py --needs needs.json --reports reports --policy ci/gate-policy.json \
+            --exceptions ci/vuln-exceptions.json --now "$(date -u +%s)" --closure test/equiv/candidate-closure.txt \
+            --out gate-report.json; rc=$?
+          {
+            echo "## AI-CICD-01 gate: $(jq -r .gate gate-report.json)"
+            jq -r '(.failures // []) | map("- " + .) | .[]' gate-report.json
+            echo; echo "Jobs: $(jq -c 'map_values(.result)' needs.json)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Gate-change classification and merge identity (informational; the PO checklist re-checks via the files API)
+        if: always() && github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          changed=$(git diff --name-only "$BASE...$HEAD_SHA")
+          gc=false; hits=""
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            while IFS= read -r pat; do
+              case "$pat" in ''|'#'*) continue ;; esac
+              if python3 -I -c 'import fnmatch,sys; p=sys.argv[2]; f=sys.argv[1]; sys.exit(0 if fnmatch.fnmatch(f,p) or (p.startswith("**/") and fnmatch.fnmatch(f,p[3:])) else 1)' "$f" "$pat"; then
+                gc=true; hits="$hits $f"; break
+              fi
+            done < ci/gate-inputs.txt
+          done <<< "$changed"
+          p1=$(git rev-parse "$GITHUB_SHA^1"); p2=$(git rev-parse "$GITHUB_SHA^2")
+          {
+            echo "gate_change=$gc"; echo; echo "Gate inputs changed:$hits" | head -c 4000; echo
+            echo "tested=$GITHUB_SHA tested^1=$p1 (base $BASE) tested^2=$p2 (head $HEAD_SHA)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$p1" = "$BASE" ] && [ "$p2" = "$HEAD_SHA" ]
+
+  attest:
+    needs: [gate, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: build
+      - name: Verify subjects before attesting
+        run: |
+          set -euo pipefail
+          [ "$(jq -r .commit build/subjects.json)" = "$GITHUB_SHA" ]
+          [ "$(sha256sum build/i3.tar | awk '{print $1}')" = "$(jq -r .i3.archive_sha256 build/subjects.json)" ]
+          [ "$(sha256sum build/i2-carbooking-publish.tar.gz | awk '{print $1}')" = "$(jq -r .i2.sha256 build/subjects.json)" ]
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            build/i2-carbooking-publish.tar.gz
+            build/i3.tar

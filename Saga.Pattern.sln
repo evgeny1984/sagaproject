@@ -88,11 +88,6 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "base", "base", "{60ED6156-E
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "overlays", "overlays", "{228A3033-8B26-4765-8AF5-410C95A77D31}"
 EndProject
-Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "cluster-kubeconfigs", "cluster-kubeconfigs", "{CFB4DD0D-22BE-4D23-AF8D-4108989BC2AF}"
-	ProjectSection(SolutionItems) = preProject
-		deployment\k8s\base\cluster-kubeconfigs\local-kube.config = deployment\k8s\base\cluster-kubeconfigs\local-kube.config
-	EndProjectSection
-EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "configmaps", "configmaps", "{B07AE116-821F-40CF-826F-DA46B65F5958}"
 	ProjectSection(SolutionItems) = preProject
 		deployment\k8s\base\configmaps\environment-configmap.yaml = deployment\k8s\base\configmaps\environment-configmap.yaml
@@ -220,7 +215,6 @@ Global
 		{9CD55497-A780-4BAD-80CD-AFA20A7C5F0E} = {297EB5D4-835F-4DD0-BB0B-B490D364F3CF}
 		{60ED6156-ED5E-4DED-B23A-8F6B9F61CAA6} = {33C4CAB9-F494-4805-B097-29F490E21CCF}
 		{228A3033-8B26-4765-8AF5-410C95A77D31} = {33C4CAB9-F494-4805-B097-29F490E21CCF}
-		{CFB4DD0D-22BE-4D23-AF8D-4108989BC2AF} = {60ED6156-ED5E-4DED-B23A-8F6B9F61CAA6}
 		{B07AE116-821F-40CF-826F-DA46B65F5958} = {60ED6156-ED5E-4DED-B23A-8F6B9F61CAA6}
 		{2B00B42C-53EC-46C5-AF2A-67F3B56BA394} = {60ED6156-ED5E-4DED-B23A-8F6B9F61CAA6}
 		{BA43E4F3-94A4-426B-8BCA-06805FCFE573} = {228A3033-8B26-4765-8AF5-410C95A77D31}

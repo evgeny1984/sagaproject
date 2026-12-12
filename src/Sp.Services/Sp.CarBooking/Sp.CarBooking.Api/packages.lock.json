@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "Camunda.Worker": {
+        "type": "Direct",
+        "requested": "[0.16.0, )",
+        "resolved": "0.16.0",
+        "contentHash": "m+Pv5z0kl1glwRy0T1xtVAvjcVgJjlcy0/ou4mm5bjeZCrfbMmBtLTGkXEYs1jg+QEuYT8QOpH+C3nB2WV9m5A=="
+      }
+    }
+  }
+}

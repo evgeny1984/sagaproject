@@ -1,0 +1,4 @@
+{
+  "comment": "AI-CICD-01 vulnerability exceptions (B5.3). Exact id and component@version, owner, expiry and decision link. Editing this file is a gate change.",
+  "exceptions": []
+}

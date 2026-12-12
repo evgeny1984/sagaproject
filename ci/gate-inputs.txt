@@ -1,0 +1,17 @@
+# AI-CICD-01 gate-change inputs (concept v0.2.1 §2.3). A changed path matching any pattern sets gate_change=true.
+.github/**
+ci/**
+test/**
+deploy/isolated-test/**
+.gitleaks.toml
+.gitleaksignore
+.trivyignore
+**/Dockerfile
+**/.dockerignore
+.dockerignore
+**/global.json
+nuget.config
+**/Directory.Build.*
+**/Directory.Packages.props
+**/*.csproj
+**/packages.lock.json
