@@ -242,7 +242,7 @@ phase-b)
   worker_up w3 || stop "worker w3 readiness"
   {
     drv batch "S7b-pre-" 3 synth
-    T=$(date -u +%s); mark outage_start
+    T=$(date -u +%s); echo "MARK outage_start $T $(ts)"   # one clock read: the wait below is relative to the mark
     docker stop -t 10 "$RUN-engine" >/dev/null && mark engine_stopped
     wait_until $((T + 30)); docker start "$RUN-engine" >/dev/null && mark outage_end
     drv ready 120
@@ -257,7 +257,9 @@ phase-b)
   log "Q07 S7a (engine unavailable for 60 s after worker start)"
   docker stop "$RUN-engine" >/dev/null || stop "stop engine"
   {
-    T=$(date -u +%s); worker "$RUN-w4" Release && mark worker_start
+    # The 60 s outage is measured from the worker_start mark itself, not from before the worker start (which takes
+    # a few seconds), so the comparator's engine_start - worker_start >= 60 holds by construction.
+    worker "$RUN-w4" Release && T=$(date -u +%s) && echo "MARK worker_start $T $(ts)"
     wait_until $((T + 60)); engine "$RUN-engine2" && mark engine_start
     drv ready 120
     drv deploy
