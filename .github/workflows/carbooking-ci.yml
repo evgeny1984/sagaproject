@@ -345,28 +345,34 @@ jobs:
       - name: NC-01 predicate truth table (E-OFF)
         run: python3 -I -B ci/tests/test_gate.py
       - name: Deploy preflight negative controls (E-OFF)
+        if: always()
         run: python3 -I -B ci/tests/test_deploy_preflight.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
         continue-on-error: true
         with:
           name: build-meta
           path: reports/build
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
         continue-on-error: true
         with:
           name: dotnet
           path: reports/dotnet
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
         continue-on-error: true
         with:
           name: scan
           path: reports/scan
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
         continue-on-error: true
         with:
           name: equiv
           path: reports/equiv
       - name: Gate predicate
+        if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
