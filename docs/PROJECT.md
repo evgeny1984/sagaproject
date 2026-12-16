@@ -5,7 +5,7 @@
 | Change ID | AI-CICD-01 |
 | Scope | `src/Sp.Services/Sp.CarBooking/Sp.CarBooking.Api` only (pilot); other services unchanged |
 | Governance | External framework `evgeny1984/ai-engineering-template`, pin `b1af6fd` (identifier only; no framework text in this repository) |
-| Decision record | Issue #1 (P0/P1, frozen P1 reference), issue #2 (P2 authorization and CEI-0 S2) |
+| Decision record | Issue #1 (P0/P1, frozen P1 reference), issue #2 (P2 authorization and CEI-0 S2), issue #6 (P3 authorization and execution record) |
 | Owner / approver | Product owner (PO); independent reviewer is separate from the implementer |
 | Baseline | `d0fc78787fd9445a375876b8da97634d58ac4476` |
 
